@@ -1,0 +1,403 @@
+openapi: 3.1.0
+info:
+  title: 开悟 Workflow Engine 内部接口
+  version: 1.0.0-w1-draft
+  description: >-
+    W1 本地执行切片。受信工作负载必须通过当前授权；恢复只开放安全 WAITING。
+    本契约不承诺私有 MCP 或外部成果、快照服务已经联调。
+security:
+  - workloadBearer: []
+paths:
+  /internal/v1/workflow-runs:
+    parameters: &traceParameters
+      - $ref: '#/components/parameters/RequestID'
+      - $ref: '#/components/parameters/TraceParent'
+      - $ref: '#/components/parameters/TraceState'
+    post:
+      operationId: startWorkflowRun
+      parameters:
+        - $ref: '#/components/parameters/CommandKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Start'}
+      responses:
+        '202': {$ref: '#/components/responses/Receipt'}
+        default: {$ref: '#/components/responses/Problem'}
+  /internal/v1/workflow-runs/{run_id}:
+    parameters:
+      - $ref: '#/components/parameters/RunID'
+      - $ref: '#/components/parameters/RequestID'
+      - $ref: '#/components/parameters/TraceParent'
+      - $ref: '#/components/parameters/TraceState'
+    get:
+      operationId: getWorkflowRun
+      responses:
+        '200':
+          description: 当前可见的运行快照及同视图尾游标
+          headers: &commonResponseHeaders
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+            traceparent: {$ref: '#/components/headers/TraceParent'}
+            Cache-Control: {$ref: '#/components/headers/CacheControl'}
+            X-Content-Type-Options: {$ref: '#/components/headers/ContentTypeOptions'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - properties: {data: {$ref: '#/components/schemas/Run'}}
+        default: {$ref: '#/components/responses/Problem'}
+  /internal/v1/workflow-runs/{run_id}/events:
+    parameters:
+      - $ref: '#/components/parameters/RunID'
+      - $ref: '#/components/parameters/RequestID'
+      - $ref: '#/components/parameters/TraceParent'
+      - $ref: '#/components/parameters/TraceState'
+    get:
+      operationId: listWorkflowRunEvents
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 增量事件页；被权限过滤的记录仍推进扫描水位
+          headers: *commonResponseHeaders
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - properties: {data: {$ref: '#/components/schemas/EventPage'}}
+        default: {$ref: '#/components/responses/Problem'}
+  /internal/v1/workflow-runs/{run_id}/node-executions:
+    parameters:
+      - $ref: '#/components/parameters/RunID'
+      - $ref: '#/components/parameters/RequestID'
+      - $ref: '#/components/parameters/TraceParent'
+      - $ref: '#/components/parameters/TraceState'
+    get:
+      operationId: listWorkflowNodeExecutions
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - {name: node_id, in: query, schema: {$ref: '#/components/schemas/Ref'}}
+      responses:
+        '200':
+          description: 按不可变的创建时刻和执行记录 ID 排序的轨迹页
+          headers: *commonResponseHeaders
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - properties: {data: {$ref: '#/components/schemas/NodePage'}}
+        default: {$ref: '#/components/responses/Problem'}
+  /internal/v1/workflow-runs/{run_id}/cancellations:
+    parameters:
+      - $ref: '#/components/parameters/RunID'
+      - $ref: '#/components/parameters/RequestID'
+      - $ref: '#/components/parameters/TraceParent'
+      - $ref: '#/components/parameters/TraceState'
+    post:
+      operationId: cancelWorkflowRun
+      parameters:
+        - $ref: '#/components/parameters/CommandKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Cancel'}
+      responses:
+        '200': {$ref: '#/components/responses/Receipt'}
+        '202': {$ref: '#/components/responses/Receipt'}
+        default: {$ref: '#/components/responses/Problem'}
+  /internal/v1/workflow-runs/{run_id}/resumptions:
+    parameters:
+      - $ref: '#/components/parameters/RunID'
+      - $ref: '#/components/parameters/RequestID'
+      - $ref: '#/components/parameters/TraceParent'
+      - $ref: '#/components/parameters/TraceState'
+    post:
+      operationId: resumeWorkflowRun
+      parameters:
+        - $ref: '#/components/parameters/CommandKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Resume'}
+      responses:
+        '202': {$ref: '#/components/responses/Receipt'}
+        default: {$ref: '#/components/responses/Problem'}
+  /internal/v1/workflow-run-operations/{operation_id}:
+    parameters: *traceParameters
+    get:
+      operationId: getWorkflowRunOperation
+      parameters:
+        - {name: operation_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 原命令受理事实，不反映当前运行状态
+          headers: *commonResponseHeaders
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReceiptEnvelope'}
+        default: {$ref: '#/components/responses/Problem'}
+  /internal/v1/workflow-node-capabilities:
+    parameters: *traceParameters
+    get:
+      operationId: listWorkflowNodeCapabilities
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - {name: type, in: query, schema: {$ref: '#/components/schemas/Ref'}}
+      responses:
+        '200':
+          description: 已授权的节点类型；MCP 在本地切片标为 DISABLED
+          headers: *commonResponseHeaders
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - properties: {data: {$ref: '#/components/schemas/CapabilityPage'}}
+        default: {$ref: '#/components/responses/Problem'}
+  /internal/v1/workflow-node-proof-verifications:
+    parameters: *traceParameters
+    post:
+      operationId: verifyWorkflowNodeProof
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProofRequest'}
+      responses:
+        '200':
+          description: 当前时点证明，不替代网关发送前的许可检查
+          headers: *commonResponseHeaders
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - properties: {data: {$ref: '#/components/schemas/Proof'}}
+        default: {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    workloadBearer:
+      type: http
+      scheme: bearer
+      description: 受信工作负载的实时认证与动作授权；不接受用户自报身份。
+  headers:
+    RequestID: {schema: {type: string}}
+    TraceParent: {schema: {type: string}}
+    CacheControl: {schema: {const: no-store}}
+    ContentTypeOptions: {schema: {const: nosniff}}
+  parameters:
+    RequestID: {name: X-Request-ID, in: header, schema: {type: string}}
+    TraceParent: {name: traceparent, in: header, schema: {type: string}}
+    TraceState: {name: tracestate, in: header, schema: {type: string}}
+    RunID: {name: run_id, in: path, required: true, schema: {type: string, format: uuid}}
+    CommandKey: {name: Idempotency-Key, in: header, required: true, schema: {$ref: '#/components/schemas/Ref'}}
+    Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+    Cursor:
+      name: cursor
+      in: query
+      description: 以身份、作用域、权限修订、目标和筛选绑定的防篡改游标；越过保留窗口返回 409001。
+      schema: {type: string, minLength: 1, maxLength: 384}
+  responses:
+    Problem:
+      description: >-
+        data 为 null。400 对应 400001/400002/400003，401 对应 401001，403 对应 403001，
+        404 对应 404001，409 对应 409001/409002，503 对应 503001/503002/503004。
+        同键异参为 409002，运行状态或游标冲突为 409001。401 另返回 WWW-Authenticate。
+      headers:
+        <<: *commonResponseHeaders
+        WWW-Authenticate:
+          description: 仅 401 返回。
+          schema: {const: Bearer}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Problem'}
+    Receipt:
+      description: 原命令受理或取消 NOOP 回执，不是运行结果。
+      headers:
+        <<: *commonResponseHeaders
+        Location:
+          schema: {type: string}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ReceiptEnvelope'}
+  schemas:
+    Ref: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.:-]+$'}
+    Decimal: {type: string, pattern: '^[1-9][0-9]*$'}
+    Digest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+    Success:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {const: 0}
+        message: {type: string}
+        data: {type: object}
+    Problem:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {enum: [400001, 400002, 400003, 401001, 403001, 404001, 409001, 409002, 503001, 503002, 503004]}
+        message: {type: string}
+        data: {type: 'null'}
+    Start:
+      type: object
+      additionalProperties: false
+      required: [task_id, attempt_id, workflow_id, version_id, definition_digest, manifest_digest,
+                 input_snapshot_ref, deadline_at, purpose, dispatch_grant_ref]
+      properties:
+        task_id: {$ref: '#/components/schemas/Ref'}
+        attempt_id: {$ref: '#/components/schemas/Ref'}
+        workflow_id: {type: string, format: uuid}
+        version_id: {type: string, format: uuid}
+        definition_digest: {$ref: '#/components/schemas/Digest'}
+        manifest_digest: {$ref: '#/components/schemas/Digest'}
+        input_snapshot_ref: {$ref: '#/components/schemas/Ref'}
+        deadline_at: {type: string, format: date-time}
+        purpose: {enum: [DEBUG, RELEASE]}
+        dispatch_grant_ref: {$ref: '#/components/schemas/Ref'}
+        budget_ref: {$ref: '#/components/schemas/Ref'}
+        release_ref: {$ref: '#/components/schemas/Ref'}
+      if: {properties: {purpose: {const: RELEASE}}}
+      then: {required: [release_ref]}
+      else: {not: {required: [release_ref]}}
+    Cancel:
+      type: object
+      additionalProperties: false
+      required: [cancel_decision_ref, expected_execution_epoch]
+      properties:
+        cancel_decision_ref: {$ref: '#/components/schemas/Ref'}
+        expected_execution_epoch: {$ref: '#/components/schemas/Decimal'}
+    Resume:
+      type: object
+      additionalProperties: false
+      required: [checkpoint_id, expected_execution_epoch, decision_ref]
+      properties:
+        checkpoint_id: {type: string, format: uuid}
+        expected_execution_epoch: {$ref: '#/components/schemas/Decimal'}
+        decision_ref: {$ref: '#/components/schemas/Ref'}
+    ReceiptEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/Success'
+        - properties:
+            data:
+              type: object
+              required: [operation_id, run_id, kind, status]
+              properties:
+                operation_id: {type: string, format: uuid}
+                run_id: {type: string, format: uuid}
+                kind: {enum: [START, CANCEL, RESUME]}
+                status: {enum: [ACCEPTED, NOOP]}
+    Run:
+      type: object
+      required: [run_id, task_id, attempt_id, workflow_id, version_id, definition_digest, manifest_digest,
+                 purpose, state, execution_epoch, created_at, updated_at, deadline_at, result_ref,
+                 failure_code, checkpoint_id, events_cursor]
+      properties:
+        run_id: {type: string, format: uuid}
+        task_id: {$ref: '#/components/schemas/Ref'}
+        attempt_id: {$ref: '#/components/schemas/Ref'}
+        workflow_id: {type: string, format: uuid}
+        version_id: {type: string, format: uuid}
+        definition_digest: {$ref: '#/components/schemas/Digest'}
+        manifest_digest: {$ref: '#/components/schemas/Digest'}
+        purpose: {enum: [DEBUG, RELEASE]}
+        state: {enum: [QUEUED, RUNNING, WAITING, CANCELLING, CANCELLED, SUCCEEDED, FAILED, RECOVERY_REQUIRED]}
+        execution_epoch: {$ref: '#/components/schemas/Decimal'}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        deadline_at: {type: string, format: date-time}
+        result_ref: {type: [string, 'null']}
+        failure_code: {type: [integer, 'null']}
+        checkpoint_id: {type: [string, 'null'], format: uuid}
+        events_cursor: {type: string}
+    EventPage:
+      type: object
+      required: [items, next_cursor, resume_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Event'}}
+        next_cursor: {type: [string, 'null']}
+        resume_cursor: {type: string}
+    Event:
+      type: object
+      required: [event_seq, kind, occurred_at, execution_epoch, node_execution_id, state, failure_code, evidence_ref]
+      properties:
+        event_seq: {$ref: '#/components/schemas/Decimal'}
+        kind: {enum: [RUN_STATE, NODE_STATE, CHECKPOINT, RESULT_AVAILABLE]}
+        occurred_at: {type: string, format: date-time}
+        execution_epoch: {$ref: '#/components/schemas/Decimal'}
+        node_execution_id: {type: [string, 'null'], format: uuid}
+        state: {type: [string, 'null']}
+        failure_code: {type: [integer, 'null']}
+        evidence_ref: {type: [string, 'null']}
+    NodePage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Node'}}
+        next_cursor: {type: [string, 'null']}
+    Node:
+      type: object
+      required: [node_execution_id, node_id, attempt, iteration_path, state, updated_at, result_ref, failure_code]
+      properties:
+        node_execution_id: {type: string, format: uuid}
+        node_id: {$ref: '#/components/schemas/Ref'}
+        attempt: {type: integer, minimum: 1}
+        iteration_path: {type: array, items: {type: string}}
+        state: {enum: [PENDING, RUNNING, WAITING, SKIPPED, SUCCEEDED, FAILED, CANCELLED, RECOVERY_REQUIRED]}
+        updated_at: {type: string, format: date-time}
+        result_ref: {type: [string, 'null']}
+        failure_code: {type: [integer, 'null']}
+    CapabilityPage:
+      type: object
+      required: [registry_revision, items, next_cursor]
+      properties:
+        registry_revision: {type: string}
+        items: {type: array, items: {$ref: '#/components/schemas/Capability'}}
+        next_cursor: {type: [string, 'null']}
+    Capability:
+      type: object
+      required: [type, node_version, config_schema, input_ports, output_ports, supported_resource_kinds, availability]
+      properties:
+        type: {type: string}
+        node_version: {type: string}
+        config_schema: {type: object}
+        input_ports: {type: array, items: {type: string}}
+        output_ports: {type: array, items: {type: string}}
+        supported_resource_kinds: {type: array, items: {type: string}}
+        availability: {enum: [AVAILABLE, DISABLED]}
+    ProofFields:
+      type: object
+      required: [phase, authorization_ref, task_id, attempt_id, run_id, node_execution_id, execution_epoch,
+                 version_id, invocation_id, resource_version_ref, action]
+      properties:
+        phase: {enum: [ISSUE, EXCHANGE, VERIFY]}
+        authorization_ref: {$ref: '#/components/schemas/Ref'}
+        task_id: {$ref: '#/components/schemas/Ref'}
+        attempt_id: {$ref: '#/components/schemas/Ref'}
+        run_id: {type: string, format: uuid}
+        node_execution_id: {type: string, format: uuid}
+        execution_epoch: {$ref: '#/components/schemas/Decimal'}
+        version_id: {type: string, format: uuid}
+        invocation_id: {$ref: '#/components/schemas/Ref'}
+        resource_version_ref: {$ref: '#/components/schemas/Ref'}
+        action: {$ref: '#/components/schemas/Ref'}
+        tool_ref: {$ref: '#/components/schemas/Ref'}
+    ProofRequest:
+      allOf:
+        - $ref: '#/components/schemas/ProofFields'
+      unevaluatedProperties: false
+    Proof:
+      allOf:
+        - $ref: '#/components/schemas/ProofFields'
+        - required: [execution_subject_ref, checked_at]
+          properties:
+            execution_subject_ref: {$ref: '#/components/schemas/Ref'}
+            checked_at: {type: string, format: date-time}
