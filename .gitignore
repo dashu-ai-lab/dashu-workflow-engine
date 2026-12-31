@@ -3,3 +3,10 @@
 *.log
 *.tmp
 .DS_Store
+
+# 密钥、本地配置与构建输出不入库
+*.pem
+*.key
+.env
+/workflow-engine
+coverage.out

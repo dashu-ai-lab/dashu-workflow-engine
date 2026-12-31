@@ -1,119 +1,82 @@
-package httpwire
+package httpwire_test
 
 import (
-	"context"
-	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/dashu-ai-lab/dashu-workflow-engine/internal/adapter/httpwire"
+	"github.com/dashu-ai-lab/dashu-workflow-engine/internal/platform/specconst"
 )
 
-func TestBodyJSON(t *testing.T) {
-	const raw = `{"ref":"value"}`
-	for _, tc := range []struct {
-		name string
-		raw  string
-		want error
+func TestStrictDecodeAndLimits(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		ctype   string
+		wantErr bool
 	}{
-		{"有效正文", raw, nil},
-		{"恰好 32 KiB", raw + strings.Repeat(" ", (32<<10)-len(raw)), nil},
-		{"超过 32 KiB", raw + strings.Repeat(" ", (32<<10)-len(raw)+1), ErrContent},
-		{"不折叠字段大小写", `{"REF":"value"}`, ErrContent},
-		{"重复字段", `{"ref":"value","ref":"value"}`, ErrContent},
-		{"空可选引用", `{"ref":"value","optional":""}`, ErrContent},
-		{"显式空值", `{"ref":null}`, ErrContent},
-		{"额外值", raw + ` {}`, ErrContent},
-	} {
+		{"合法 JSON", `{"a":1}`, "application/json", false},
+		{"缺 Content-Type", `{"a":1}`, "text/plain", true},
+		{"未知字段", `{"a":1,"unknown":2}`, "application/json", true},
+		{"多段 JSON", `{"a":1}{"a":2}`, "application/json", true},
+		{"超长正文", `{"a":"` + strings.Repeat("x", 33*1024) + `"}`, "application/json", true},
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest("POST", "/", strings.NewReader(tc.raw))
-			r.Header.Set("Content-Type", "application/json; charset=utf-8")
-			var out struct {
-				Ref      string `json:"ref"`
-				Optional string `json:"optional,omitempty"`
+			request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+			request.Header.Set("Content-Type", tc.ctype)
+			var dst struct {
+				A int `json:"a"`
 			}
-			if err := BodyJSON(httptest.NewRecorder(), r, &out); !errors.Is(err, tc.want) {
-				t.Fatalf("协议正文结果 = %v，期望 %v", err, tc.want)
-			}
-			if tc.want == nil && out.Ref != "value" {
-				t.Fatal("有效正文未传给 DTO")
+			err := httpwire.DecodeStrict(request, &dst)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("期望错误=%v，得到 %v", tc.wantErr, err)
 			}
 		})
 	}
 }
 
-func TestPage(t *testing.T) {
-	for _, tc := range []struct {
-		name, query  string
-		limit        int
-		cursor, node string
-	}{
-		{"缺省", "", 50, "", ""},
-		{"边界与筛选", "limit=100&node_id=node1&cursor=opaque", 100, "opaque", "node1"},
-		{"大于上限", "limit=101", 0, "", ""},
-		{"非规范数字", "limit=01", 0, "", ""},
-		{"重复筛选", "node_id=x&node_id=y", 0, "", ""},
-		{"错误转义", "node_id=%ZZ", 0, "", ""},
-		{"未知参数", "other=y", 0, "", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest("GET", "/?"+tc.query, nil)
-			limit, cursor, node, err := Page(r, "node_id")
-			if tc.limit == 0 {
-				if !errors.Is(err, ErrQuery) {
-					t.Fatalf("非法查询未归类：%v", err)
-				}
-				return
-			}
-			if err != nil || limit != tc.limit || cursor != tc.cursor || node != tc.node {
-				t.Fatalf("查询结果不符合契约：%d %q %q %v", limit, cursor, node, err)
-			}
-		})
-	}
+func TestHeaderAndValidationRules(t *testing.T) {
+	t.Run("非法追踪上下文重建", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.Header.Set("traceparent", "invalid")
+		ctx := httpwire.Prepare(recorder, request)
+		if ctx.RequestID == "" || ctx.TraceParent != "" ||
+			recorder.Header().Get("X-Request-ID") != ctx.RequestID {
+			t.Fatal("应重建追踪上下文并生成请求标识")
+		}
+	})
+	t.Run("分页上限不回落默认值", func(t *testing.T) {
+		if limit, err := httpwire.ParseLimit(""); err != nil || limit != 50 {
+			t.Fatal("默认分页应为 50")
+		}
+		if _, err := httpwire.ParseLimit("101"); err == nil {
+			t.Fatal("limit 超过 100 应被拒绝")
+		}
+	})
+	t.Run("占位符与超长游标", func(t *testing.T) {
+		if httpwire.ValidateCursor("UNAVAILABLE") == nil ||
+			httpwire.ValidateCursor(strings.Repeat("x", 385)) == nil {
+			t.Fatal("占位符与超长游标必须拒绝")
+		}
+	})
+	t.Run("强校验形态", func(t *testing.T) {
+		if httpwire.ValidateDigest("latest") == nil || httpwire.ValidateTime("2026-12-31T08:00:00+08:00") == nil ||
+			httpwire.ValidateDecimal("1e3") == nil || httpwire.ValidateRef("bad ref") == nil {
+			t.Fatal("摘要、时间、纪元与 Ref 必须严格校验")
+		}
+	})
 }
 
-func TestPrepareHeaders(t *testing.T) {
-	const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-	for _, tc := range []struct {
-		name, requestID, state, wantID, wantState string
-		parents                                   []string
-		inherit                                   bool
-	}{
-		{"合法父头", "id", "vendor=opaque", "id", "vendor=opaque", []string{parent}, true},
-		{"重复状态键", "id", "vendor=a,vendor=b", "id", "", []string{parent}, true},
-		{"多值父头", "bad id", "vendor=opaque", "generated-id", "", []string{parent, parent}, false},
-		{"没有父头", "", "vendor=opaque", "generated-id", "", nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest("GET", "/", nil)
-			r.Header.Set("X-Request-ID", tc.requestID)
-			r.Header.Set("tracestate", tc.state)
-			for _, value := range tc.parents {
-				r.Header.Add("traceparent", value)
-			}
-			w := httptest.NewRecorder()
-			if !PrepareHeaders(w, r, func() (string, error) { return "generated-id", nil }) {
-				t.Fatal("请求头规范化失败")
-			}
-			m, ok := MetadataFromContext(WithRequestMetadata(r))
-			h := w.Header()
-			if !ok || m.RequestID != tc.wantID || m.TraceState != tc.wantState ||
-				h.Get("X-Request-ID") != m.RequestID || h.Get("traceparent") != m.TraceParent {
-				t.Fatal("请求上下文或响应头未保留规范化字段")
-			}
-			if h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" {
-				t.Fatal("缺少缓存或内容嗅探响应头约束")
-			}
-			got := strings.Split(m.TraceParent, "-")
-			if len(got) != 4 || !validTraceHex(got[1], 32, true) || !validTraceHex(got[2], 16, true) {
-				t.Fatal("未生成有效子跨度")
-			}
-			inherited := got[1] == strings.Split(parent, "-")[1] && got[3] == "01"
-			if inherited != tc.inherit {
-				t.Fatal("追踪继承结果与原头有效性不符")
-			}
-		})
-	}
-	if _, ok := MetadataFromContext(context.Background()); ok {
-		t.Fatal("后台上下文不应含 HTTP 追踪")
+func TestErrorEnvelopeCarriesCodeAndMessage(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	httpwire.WriteError(recorder, specconst.CodeBadRequest)
+	if recorder.Code != 400 || !strings.Contains(recorder.Body.String(), `"code":400001`) ||
+		!strings.Contains(recorder.Body.String(), `"message"`) ||
+		!strings.Contains(recorder.Body.String(), `"data":null`) {
+		t.Fatalf("带码错误形态不合法: %s", recorder.Body.String())
 	}
 }

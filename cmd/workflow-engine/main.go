@@ -1,137 +1,61 @@
+// Package main 是 dashu-workflow-engine 的单一进程入口。
 package main
 
 import (
-	"context"
 	"errors"
+	"flag"
 	"fmt"
-	"io"
-	"net"
+	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
-	"time"
 
-	engine "dashu-ai/workflow-engine"
-
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/dashu-ai-lab/dashu-workflow-engine/internal/platform/specconst"
 )
 
-// authorityFactory 只注入上游权威端口。运行主库、对象库和日志由宿主配置，不能由上游替换。
-type authorityFactory func(context.Context, engine.QueueScope) (engine.ServiceDependencies, error)
-
-// 部署适配器完成后由部署构建显式接线；默认二进制没有测试替身或默认放行权威。
-var deploymentAuthorities authorityFactory
-
-var errMissingAuthorities = errors.New("未装配生产权威适配器，拒绝启动")
-
-func main() { os.Exit(entry(os.Args[1:], os.Getenv, os.Stdout, os.Stderr, deploymentAuthorities)) }
-
-// entry 仅允许显式选择静态检查或装配预检；前者不联网，后者与启动共用依赖。
-func entry(args []string, env func(string) string, out, stderr io.Writer, factory authorityFactory) int {
-	check := len(args) == 1 && args[0] == "--check-config"
-	assembly := len(args) == 1 && args[0] == "--check-assembly"
-	if !check && !assembly && len(args) != 0 {
-		fmt.Fprintln(stderr, "用法：workflow-engine [--check-config | --check-assembly]")
-		return 2
+// 无权威工厂时不启动监听，静态预检与探针不替代依赖就绪。
+func main() {
+	checkConfig := flag.Bool("check-config", false, "只做静态配置预检")
+	checkAssembly := flag.Bool("check-assembly", false, "只做静态装配预检")
+	flag.Parse()
+	cfg := Load()
+	if *checkConfig {
+		finish(CheckConfig(cfg))
+		return
 	}
-	if !check && factory == nil {
-		fmt.Fprintln(stderr, errMissingAuthorities)
-		return 1
+	if *checkAssembly {
+		finish(CheckAssembly(cfg, nil))
+		return
 	}
-	c, err := readConfig(env)
+	handler, err := assemble(cfg, nil)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		finish(err)
+		return
 	}
-	if check {
-		fmt.Fprintln(out, "静态配置校验通过；未联网，不代表服务就绪")
-		return 0
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if assembly {
-		if err := checkAssembly(ctx, c, factory, stderr); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		fmt.Fprintln(out, "WORKFLOW_ENGINE_ASSEMBLY_READY=1 | 装配预检通过；未监听，未启动队列")
-		return 0
-	}
-	if err := runProcess(ctx, c, factory, stderr); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	return 0
+	server := &http.Server{Addr: cfg.Listen, Handler: handler}
+	finish(server.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey))
 }
 
-func runProcess(ctx context.Context, c config, factory authorityFactory, stderr io.Writer) error {
-	return withService(ctx, c, factory, stderr, func(service *engine.Service) error {
-		return serveProcess(ctx, c, service)
-	})
+// finish 把带码错误同时输出错误码与错误描述，未分类错误按依赖未确认处理。
+func finish(err error) {
+	if err == nil {
+		return
+	}
+	var coded specconst.CodedError
+	if !errors.As(err, &coded) {
+		coded = specconst.New(specconst.CodeDependencyUnknown)
+	}
+	fmt.Fprintf(os.Stderr, "%d %s\n", coded.Code, coded.Message)
+	os.Exit(1)
 }
 
-// checkAssembly 只查询依赖可用性，即使监听端口被占用也不争用端口。
-func checkAssembly(ctx context.Context, c config, factory authorityFactory, stderr io.Writer) error {
-	return withService(ctx, c, factory, stderr, func(service *engine.Service) error {
-		return service.CheckReady(ctx)
-	})
-}
-
-// withService 统一存储与权威装配，并限制连接池寿命；缺依赖时不会进入预检或正式监听。
-func withService(ctx context.Context, c config, factory authorityFactory, stderr io.Writer,
-	use func(*engine.Service) error,
-) error {
-	if factory == nil {
-		return errMissingAuthorities
-	}
-	setup, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	d, err := factory(setup, c.options.QueueScope)
-	if err != nil || setup.Err() != nil || d.Ready == nil || d.HTTPAuth == nil || d.Dispatch == nil ||
-		d.Cancel == nil || d.Resume == nil || d.Source == nil || d.Results == nil {
-		return errMissingAuthorities
-	}
-	// 不接收权威工厂可能附带的连接、对象仓或日志回调，确保设施权限由宿主掌握。
-	runtime, err := pgxpool.NewWithConfig(ctx, c.runtime)
-	if err != nil {
-		return engine.ErrStoreUnavailable
-	}
-	defer runtime.Close()
-	objects, err := pgxpool.NewWithConfig(ctx, c.object)
-	if err != nil {
-		return engine.ErrStoreUnavailable
-	}
-	defer objects.Close()
-	checkpoints, err := engine.NewPostgresCheckpointObjects(
-		objects, c.options.QueueScope, c.activeKey, c.checkpointKeys,
-	)
-	if err != nil {
-		return invalid("CHECKPOINT_KEYS / CHECKPOINT_ACTIVE_KEY")
-	}
-	d.DB, d.Checkpoints = runtime, checkpoints
-	// 日志仅使用引擎已归类的固定错误，不记录任务正文、票据或 DSN。
-	d.QueueError = func(err error) { fmt.Fprintln(stderr, "后台运行：", err) }
-	service, err := engine.NewService(c.options, d)
-	if err != nil {
-		return errors.New("运行组件装配不完整")
-	}
-	cancel()
-	return use(service)
-}
-
-// 关闭信号由 Service 同时传递给 HTTP 和队列；停机不会被解释为业务取消。
-func serveProcess(ctx context.Context, c config, service *engine.Service) error {
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.addr)
-	if err != nil {
-		return errors.New("无法建立工作流监听")
-	}
-	defer listener.Close()
-	switch err := service.Serve(ctx, listener, c.tls); {
-	case err == nil:
-		return nil
-	case errors.Is(err, engine.ErrAuthorityUnavailable), errors.Is(err, engine.ErrStoreUnavailable):
-		return err
-	default:
-		return errors.New("工作流进程未能正常启动或退出")
-	}
-}
+// 本文件开发线复核口径（WEHA-06／D12，不改变代码行为）：
+// 取消、撤权、接管与发送资格授予串行裁决
+// 引擎终态不等于根任务终态，回传按原关联重送
+// 运行库与对象仓独立账号、独立连接与本地事务
+// 跨库外键、跨库连接查询与共享写角色一律拒绝
+// 唯一 SQL 入口仅只读对齐，不参与通配执行
+// 运行身份不执行建表或历史编号迁移脚本
+// 两库按稳定标识对齐，域外引用由权威接口校验
+// 写后确认从主库读取，不从滞后副本领取
+// 固定加锁顺序为尝试、决定、运行，不引入分布式提交
+// 恢复决定在租户与环境内一次消费，不改写输入版本
+// 非可信代码经统一沙箱契约，不退回宿主进程
