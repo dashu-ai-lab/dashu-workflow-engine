@@ -6,9 +6,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"kaiwu-ai/workflow-engine/internal/adapter/httpapi"
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/infrastructure/postgres"
+	"dashu-ai/workflow-engine/internal/adapter/httpapi"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/infrastructure/postgres"
 )
 
 // WorkloadPrincipal 保留宿主提供工作负载身份的契约。
@@ -24,8 +24,9 @@ type HTTPVisibility = httpapi.HTTPVisibility
 type HTTPAuthority = httpapi.HTTPAuthority
 
 var (
-	ErrAuthentication   = httpapi.ErrAuthentication
-	ErrStoreUnavailable = application.ErrStoreUnavailable
+	ErrAuthentication        = httpapi.ErrAuthentication
+	ErrAuthenticationExpired = httpapi.ErrAuthenticationExpired
+	ErrStoreUnavailable      = application.ErrStoreUnavailable
 )
 
 // httpBinding 由宿主持有；启动探针与 HTTP 就绪端点使用同一组装配结果。

@@ -18,7 +18,7 @@ func (f cancelGuardFunc) AuthorizeCancel(ctx context.Context, caller string, r C
 }
 
 func TestPersistentCancelAndDeadlinePostgres(t *testing.T) {
-	dsn := os.Getenv("KAIWU_WORKFLOW_TEST_DSN")
+	dsn := os.Getenv("DASHU_WORKFLOW_TEST_DSN")
 	if dsn == "" {
 		t.Skip("仅在已迁移的临时 PostgreSQL 库测试")
 	}

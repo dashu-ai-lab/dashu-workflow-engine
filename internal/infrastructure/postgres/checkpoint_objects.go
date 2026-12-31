@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 // CheckpointObjects 是独立对象库的适配器，不接触运行事务、恢复决定或对外成果。
@@ -98,7 +98,7 @@ func checkpointAAD(run application.RunCoordinate, id, key string) []byte {
 		ID     string                    `json:"id"`
 		Ref    string                    `json:"ref"`
 		Key    string                    `json:"key"`
-	}{"kaiwu-workflow-checkpoint-object-v1", run, id, checkpointObjectRef(id), key})
+	}{"dashu-workflow-checkpoint-object-v1", run, id, checkpointObjectRef(id), key})
 	return encoded
 }
 

@@ -9,15 +9,17 @@ import (
 	"strconv"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/adapter/httpwire"
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/adapter/httpwire"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 const engineAudience = "workflow-engine"
 
 var (
 	ErrAuthentication = errors.New("服务身份无效")
+	// 只有身份权威确认到期才能使用该分类，不通过本地推断或上游文案判定。
+	ErrAuthenticationExpired = errors.New("服务凭据已过期")
 
 	// 复用应用错误哨兵，保持跨边界的 errors.Is 语义；对外编码在 transport.go。
 	ErrStoreUnavailable     = application.ErrStoreUnavailable
@@ -182,6 +184,8 @@ func (a *Handler) protect(action string, h engineHandler) http.HandlerFunc {
 
 func authError(err error) error {
 	switch {
+	case errors.Is(err, ErrAuthenticationExpired):
+		return ErrAuthenticationExpired
 	case errors.Is(err, ErrAuthentication):
 		return ErrAuthentication
 	case errors.Is(err, ErrPermission):

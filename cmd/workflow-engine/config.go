@@ -1,15 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
-	engine "kaiwu-ai/workflow-engine"
+	engine "dashu-ai/workflow-engine"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -24,7 +28,7 @@ type config struct {
 	checkpointKeys  map[string][]byte
 }
 
-const envPrefix = "KAIWU_WORKFLOW_"
+const envPrefix = "DASHU_WORKFLOW_"
 
 // invalid 只报告可公开字段名，不拼接解析器错误；错误可能含密码或文件内容。
 func invalid(field string) error { return fmt.Errorf("配置无效：%s%s", envPrefix, field) }
@@ -35,7 +39,7 @@ func readConfig(env func(string) string) (config, error) {
 	var c config
 	var err error
 	c.addr = get("LISTEN")
-	c.tls, err = listenSecurity(c.addr, get("TLS_CERT"), get("TLS_KEY"))
+	c.tls, err = listenSecurity(c.addr, get("TLS_CERT"), get("TLS_KEY"), get("TLS_CLIENT_CA"))
 	if err != nil {
 		return config{}, err
 	}
@@ -62,23 +66,73 @@ func readConfig(env func(string) string) (config, error) {
 	return c, nil
 }
 
-// 显式监听地址不接受省略主机或 DNS 名，防止运行环境变化扩大明文监听面。
-func listenSecurity(addr, certPath, keyPath string) (*tls.Config, error) {
+// 显式监听地址不接受省略主机或 DNS 名；非回环强制双向 TLS，不能替代对象在线验权。
+func listenSecurity(addr, certPath, keyPath, clientCAPath string) (*tls.Config, error) {
 	endpoint, err := netip.ParseAddrPort(addr)
 	if err != nil || endpoint.Port() == 0 || endpoint.Addr().Zone() != "" {
 		return nil, invalid("LISTEN")
 	}
-	if certPath == "" && keyPath == "" && endpoint.Addr().Unmap().IsLoopback() {
+	loopback := endpoint.Addr().Unmap().IsLoopback()
+	if loopback && certPath == "" && keyPath == "" && clientCAPath == "" {
 		return nil, nil
 	}
 	if certPath == "" || keyPath == "" {
 		return nil, invalid("TLS_CERT / TLS_KEY")
 	}
+	if !loopback && clientCAPath == "" {
+		return nil, invalid("TLS_CLIENT_CA")
+	}
 	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
 		return nil, invalid("TLS_CERT / TLS_KEY")
 	}
-	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}, nil
+	if clientCAPath == "" {
+		return listenTLS(pair, nil), nil
+	}
+	bundle, err := os.ReadFile(clientCAPath)
+	if err != nil {
+		return nil, invalid("TLS_CLIENT_CA")
+	}
+	roots, err := parseClientCAs(bundle)
+	if err != nil {
+		return nil, err
+	}
+	return listenTLS(pair, roots), nil
+}
+
+// 仅回环保留单向 TLS；一旦显式提供客户端 CA，回环也强制双向验证。
+func listenTLS(pair tls.Certificate, roots *x509.CertPool) *tls.Config {
+	security := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+	if roots != nil {
+		security.MinVersion = tls.VersionTLS13
+		security.ClientAuth = tls.RequireAndVerifyClientCert
+		security.ClientCAs = roots
+	}
+	return security
+}
+
+// 只信任部署指定的 CA，不回退到操作系统信任库，也不把客户端叶证书作为信任锚。
+func parseClientCAs(bundle []byte) (*x509.CertPool, error) {
+	bundle = bytes.TrimSpace(bundle)
+	if len(bundle) == 0 {
+		return nil, invalid("TLS_CLIENT_CA")
+	}
+	roots := x509.NewCertPool()
+	for len(bundle) != 0 {
+		block, rest := pem.Decode(bundle)
+		if !bytes.HasPrefix(bundle, []byte("-----BEGIN CERTIFICATE-----")) || block == nil ||
+			block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			return nil, invalid("TLS_CLIENT_CA")
+		}
+		ca, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !ca.BasicConstraintsValid || !ca.IsCA ||
+			(ca.KeyUsage != 0 && ca.KeyUsage&x509.KeyUsageCertSign == 0) {
+			return nil, invalid("TLS_CLIENT_CA")
+		}
+		roots.AddCert(ca)
+		bundle = bytes.TrimSpace(rest)
+	}
+	return roots, nil
 }
 
 // 只接受明确连接配置；TCP 认证主机名，Unix 受部署的 socket 文件权限保护。

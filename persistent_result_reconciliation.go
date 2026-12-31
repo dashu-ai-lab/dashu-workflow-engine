@@ -3,8 +3,8 @@ package workflowengine
 import (
 	"context"
 
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/infrastructure/postgres"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/infrastructure/postgres"
 )
 
 // CommittedResultProof 描述成果权威已确认归属、内容和发布资格的不可变提交证明。

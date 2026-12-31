@@ -84,8 +84,15 @@ func (p *Plan) EvaluateLocal(id string, pool map[string]map[string]any) (map[str
 	switch n.Type {
 	case "start":
 		return pool[n.ID], "", nil
-	case "assign", "end":
+	case "assign", "end", "aggregate", "list_transform", "template":
 		v, err := resolve(n.Outputs, pool)
+		if err == nil && p.candidate {
+			// 单个合法运算的多个输出仍可能放大状态；写入变量池前检查整组结果。
+			budget := maxOpBudget
+			if !withinPayload(v, &budget) {
+				return nil, "", ErrInput
+			}
+		}
 		if err == nil && n.Type == "end" {
 			err = validateValues(p.def.Output, v)
 		}

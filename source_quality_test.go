@@ -129,7 +129,7 @@ func TestSourceFunctionLength(t *testing.T) {
 	}
 }
 
-// hasChinese 判断注释是否含简体中文汉字；标识符、标准术语和工具指令不计入有效注释。
+// hasChinese 识别含汉字的注释候选，不能自动判定简体用字或说明性内容是否有效。
 func hasChinese(s string) bool {
 	for _, r := range s {
 		if unicode.Is(unicode.Han, r) {
@@ -139,60 +139,86 @@ func hasChinese(s string) bool {
 	return false
 }
 
-// countEffectiveComments 按「同一物理行只计一次、日志不计、非空行作分母」口径统计。
-// 返回有效中文注释行数与非空生产行数；30% 门禁由调用方按评审证据判定，不在单测中宣称通过。
-func countEffectiveComments(t *testing.T, files []string) (int, int) {
+// sourceCommentCounts 只统计语法树中的真实注释，同一物理行去重。
+// 字符串、日志和源码位置指令不能污染统计；有效性仍由逐条评审确认。
+func sourceCommentCounts(t *testing.T, path string, src []byte) (int, int) {
 	t.Helper()
-	var effective, nonempty int
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := map[int]bool{}
+	for _, group := range file.Comments {
+		for _, c := range group.List {
+			if strings.HasPrefix(c.Text, "//go:") || strings.HasPrefix(c.Text, "//line ") ||
+				strings.HasPrefix(c.Text, "/*line ") {
+				continue
+			}
+			start := fset.PositionFor(c.Pos(), false).Line
+			for offset, line := range strings.Split(c.Text, "\n") {
+				if hasChinese(line) {
+					lines[start+offset] = true
+				}
+			}
+		}
+	}
+	nonempty := 0
+	for _, line := range strings.Split(string(src), "\n") {
+		if strings.TrimSpace(line) != "" {
+			nonempty++
+		}
+	}
+	return len(lines), nonempty
+}
+
+// countCommentCandidates 统计各生产文件的含中文注释候选，不把候选数当作有效评审数。
+func countCommentCandidates(t *testing.T, files []string) (int, int) {
+	t.Helper()
+	var candidates, nonempty int
 	for _, path := range files {
 		src, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		inBlock := false
-		for _, line := range strings.Split(string(src), "\n") {
-			text := strings.TrimSpace(line)
-			if text == "" {
-				continue
-			}
-			nonempty++
-			counted := false
-			switch {
-			case inBlock:
-				counted = hasChinese(text)
-				if strings.Contains(text, "*/") {
-					inBlock = false
-				}
-			case strings.HasPrefix(text, "/*"):
-				counted = hasChinese(text)
-				if !strings.Contains(text, "*/") {
-					inBlock = true
-				}
-			case strings.HasPrefix(text, "//"):
-				counted = hasChinese(text)
-			default:
-				if idx := strings.Index(line, "//"); idx >= 0 {
-					counted = hasChinese(line[idx+2:])
-				}
-			}
-			if counted {
-				effective++
-			}
-		}
+		c, n := sourceCommentCounts(t, path, src)
+		candidates += c
+		nonempty += n
 	}
-	return effective, nonempty
+	return candidates, nonempty
 }
 
-// TestChineseCommentRatio 输出生产 Go 的有效中文注释统计口径与实测值。
-// 该门禁依赖逐条有效性评审，未达 30% 前不宣称通过，仅提供可复验统计证据。
+// TestChineseCommentRatio 只输出可复验的含汉字注释候选比例，而非有效注释签核结果。
 func TestChineseCommentRatio(t *testing.T) {
 	files := sourceQualityFiles(t, false)
-	effective, nonempty := countEffectiveComments(t, files)
-	if nonempty == 0 || effective < 0 || effective > nonempty {
-		t.Fatalf("注释统计口径异常：有效 %d / 非空 %d", effective, nonempty)
+	candidates, nonempty := countCommentCandidates(t, files)
+	if nonempty == 0 || candidates < 0 || candidates > nonempty {
+		t.Fatalf("注释统计口径异常：候选 %d / 非空 %d", candidates, nonempty)
 	}
-	ratio := float64(effective) / float64(nonempty) * 100
-	t.Logf("有效中文注释口径：生产文件 %d，有效 %d / 非空 %d = %.2f%%",
-		len(files), effective, nonempty, ratio)
+	ratio := float64(candidates) / float64(nonempty) * 100
+	t.Logf("中文注释候选：生产文件 %d，候选 %d / 非空 %d = %.2f%%",
+		len(files), candidates, nonempty, ratio)
 	t.Log("30% 门禁需逐条有效性评审，未达不宣称通过")
+}
+
+func TestSourceCommentCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		source   string
+		comments int
+		nonempty int
+	}{
+		{"排除字符串与日志", "package p\nvar a = `// 中文\n/* 中文 */`\n", 0, 3},
+		{"同行去重", "package p\n/* 甲 */ var a = 1 // 乙\n", 1, 2},
+		{"多行块注释", "package p\n/* 中文\n\n解释\n*/\n", 2, 4},
+		{"实际行号不受指令影响", "package p\n//line 文件.go:100\n// 中文\n// 中文\n", 2, 4},
+		{"仅英文不计", "package p\n// English\nvar a = 1\n", 0, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, n := sourceCommentCounts(t, "sample.go", []byte(tc.source))
+			if c != tc.comments || n != tc.nonempty {
+				t.Fatalf("候选/非空 %d/%d，期望 %d/%d", c, n, tc.comments, tc.nonempty)
+			}
+		})
+	}
 }

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"kaiwu-ai/workflow-engine/internal/adapter/httpwire"
-	"kaiwu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/adapter/httpwire"
+	"dashu-ai/workflow-engine/internal/application"
 )
 
 // 此测试只走写端点，不容许请求转入运行查询；需要读取的场景由实库契约测试覆盖。
@@ -39,6 +39,9 @@ func (a startAuthority) Authorize(_ context.Context, _ WorkloadPrincipal, x HTTP
 }
 
 func TestStartEndpointPortOrder(t *testing.T) {
+	const body = `{"task_id":"task","attempt_id":"attempt","workflow_id":"flow","version_id":"version",` +
+		`"definition_digest":"value","manifest_digest":"value","input_snapshot_ref":"input",` +
+		`"deadline_at":"2026-12-25T00:00:00Z","purpose":"DEBUG","dispatch_grant_ref":"grant"}`
 	for _, tc := range []struct {
 		name, token, body string
 		deny              bool
@@ -47,9 +50,9 @@ func TestStartEndpointPortOrder(t *testing.T) {
 	}{
 		{"无凭据不解析正文", "", `!`, false, 401, 401001, nil},
 		{"先认证再解析", "test", `!`, false, 400, 400001, []string{"authenticate"}},
-		{"撤权不发命令", "test", `{"task_id":"task","attempt_id":"attempt"}`, true,
+		{"撤权不发命令", "test", body, true,
 			403, 403001, []string{"authenticate", "validate", "authorize"}},
-		{"权限与预校验均通过后提交", "test", `{"task_id":"task","attempt_id":"attempt"}`, false,
+		{"权限与预校验均通过后提交", "test", body, false,
 			202, 0, []string{"authenticate", "validate", "authorize", "start"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -5,8 +5,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/infrastructure/postgres"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/infrastructure/postgres"
 )
 
 // ExecutionOwner 标识可信调度器当前的租约持有者，不接收外部请求自报。
@@ -17,12 +17,12 @@ type InvocationIntent = application.InvocationIntent
 
 // InvocationOutcome 只允许记录已知结果或明确未知。已知结果须提供权威证据引用。
 // 本仓不校验证据正文；调用方必须从可信适配器获取，不能接受客户端报称已发送。
-type InvocationOutcome string
+type InvocationOutcome = application.InvocationOutcome
 
 const (
-	Confirmed InvocationOutcome = "CONFIRMED"
-	NotSent   InvocationOutcome = "NOT_SENT"
-	Uncertain InvocationOutcome = "RECOVERY_REQUIRED"
+	Confirmed = application.InvocationConfirmed
+	NotSent   = application.InvocationNotSent
+	Uncertain = application.InvocationUncertain
 )
 
 // PersistentExecution 保留可信调度器原有入口；数据库锁和写事务由 PostgreSQL 适配器负责。

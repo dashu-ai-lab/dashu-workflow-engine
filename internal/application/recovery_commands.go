@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 // ResumeRequest 不允许换版本、换输入或指定下一节点。

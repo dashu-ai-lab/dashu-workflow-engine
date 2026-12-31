@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"kaiwu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/application"
 )
 
 // ResumeStore 只处理回执与恢复事务；检查点对象验证由应用用例在锁外调用。

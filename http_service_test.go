@@ -23,7 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"kaiwu-ai/workflow-engine/internal/adapter/httpwire"
+	"dashu-ai/workflow-engine/internal/adapter/httpwire"
 )
 
 // 测试证书仅用于回环握手，不替代部署方的工作负载身份。
@@ -85,7 +85,7 @@ func TestWorkflowReadAuthoritiesMTLS(t *testing.T) {
 		configErr  bool
 		versionErr error
 	}{
-		{"分权传输与独立输入", func(*WorkflowReadAuthorityConfig) {}, false, ErrSnapshot},
+		{"分权传输与独立输入", func(*WorkflowReadAuthorityConfig) {}, false, ErrPermission},
 		{"定义端拒绝治理客户端证书", func(c *WorkflowReadAuthorityConfig) {
 			c.Definition.ClientCert = c.Governance.ClientCert
 		}, false, ErrAuthorityUnavailable},
@@ -267,7 +267,7 @@ func (a testHTTPAuthority) Authenticate(
 		if action == "listWorkflowNodeCapabilities" {
 			return p, nil
 		}
-	case "other-reader", "redacted", "hidden":
+	case "other-reader", "redacted", "hidden", "detail-only":
 		if strings.HasPrefix(action, "get") || strings.HasPrefix(action, "list") {
 			p.CallerRef = token
 			return p, nil
@@ -275,6 +275,8 @@ func (a testHTTPAuthority) Authenticate(
 	case "other-tenant":
 		p.TenantID = "unrelated"
 		return p, nil
+	case "expired-workload":
+		return WorkloadPrincipal{}, ErrAuthenticationExpired
 	case "identity-down":
 		return WorkloadPrincipal{}, errors.New("伪造上游敏感内部错误")
 	default:
@@ -294,12 +296,95 @@ func (a testHTTPAuthority) Authorize(_ context.Context, p WorkloadPrincipal, x H
 	if x.TaskID == "" || x.AttemptID == "" {
 		return HTTPVisibility{}, ErrPermission
 	}
+	view := "current-view"
+	if x.Action == "listWorkflowRunEvents" {
+		if p.CallerRef == "detail-only" {
+			return HTTPVisibility{}, ErrPermission
+		}
+		view = "current-event-view"
+	}
 	visible := p.CallerRef != "redacted"
-	return HTTPVisibility{ViewRef: "current-view", Result: visible, Checkpoint: visible, NodeResults: visible}, nil
+	return HTTPVisibility{ViewRef: view, Result: visible, Checkpoint: visible, NodeResults: visible}, nil
+}
+
+// 用夹具模拟监听地址，只验证接线准入，不代表真实网络或生产证书验收。
+type serviceListenerFixture struct {
+	net.Listener
+	address net.Addr
+}
+
+func (l serviceListenerFixture) Addr() net.Addr { return l.address }
+
+func TestServiceListenerNonLoopback(t *testing.T) {
+	fixture := httptest.NewTLSServer(http.NotFoundHandler())
+	defer fixture.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(fixture.Certificate())
+	base := &tls.Config{
+		MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert,
+		ClientCAs: roots, Certificates: fixture.TLS.Certificates,
+	}
+	external := serviceListenerFixture{address: &net.TCPAddr{IP: net.IPv4zero, Port: 8443}}
+	if listener, err := serviceListener(external, nil); !errors.Is(err, ErrPermission) || listener != nil {
+		t.Fatalf("非回环明文应拒绝：%v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*tls.Config)
+		want error
+	}{
+		{"双向验证", nil, nil},
+		{"默认 TLS 版本", func(c *tls.Config) { c.MinVersion = 0 }, ErrPermission},
+		{"可协商 TLS 1.2", func(c *tls.Config) { c.MinVersion = tls.VersionTLS12 }, ErrPermission},
+		{"不支持 TLS 1.3 的上限", func(c *tls.Config) { c.MaxVersion = tls.VersionTLS12 }, ErrPermission},
+		{"仅服务端 TLS", func(c *tls.Config) { c.ClientAuth = tls.NoClientCert }, ErrPermission},
+		{"客户端证书不校验链", func(c *tls.Config) { c.ClientAuth = tls.RequireAnyClientCert }, ErrPermission},
+		{"客户端证书可省略", func(c *tls.Config) { c.ClientAuth = tls.VerifyClientCertIfGiven }, ErrPermission},
+		{"未指定客户端 CA", func(c *tls.Config) { c.ClientCAs = nil }, ErrPermission},
+		{"空客户端 CA", func(c *tls.Config) { c.ClientCAs = x509.NewCertPool() }, ErrPermission},
+		{"缺服务端证书", func(c *tls.Config) { c.Certificates = nil }, ErrInput},
+		{"可替换配置的回调", func(c *tls.Config) {
+			c.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, nil }
+		}, ErrPermission},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base.Clone()
+			if tc.edit != nil {
+				tc.edit(cfg)
+			}
+			listener, err := serviceListener(external, cfg)
+			if !errors.Is(err, tc.want) || ((listener == nil) != (tc.want != nil)) || listener == external {
+				t.Fatalf("非回环监听准入结果错误：%v", err)
+			}
+		})
+	}
+}
+
+func TestServiceListenerLoopbackAndNonTCP(t *testing.T) {
+	// 回环仍允许原有回调式服务端证书配置。
+	localTLS := &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		return nil, nil
+	}}
+	for _, ip := range []string{"127.0.0.1", "::1", "::ffff:127.0.0.1"} {
+		local := serviceListenerFixture{address: &net.TCPAddr{IP: net.ParseIP(ip), Port: 8443}}
+		if listener, err := serviceListener(local, nil); err != nil || listener != local {
+			t.Fatalf("回环明文行为改变：%v", err)
+		}
+		listener, err := serviceListener(local, localTLS)
+		if err != nil || listener == nil || listener == local {
+			t.Fatalf("回环 TLS 行为改变：%v", err)
+		}
+	}
+	other := serviceListenerFixture{address: &net.UnixAddr{Net: "unix", Name: "测试套接字"}}
+	for _, cfg := range []*tls.Config{nil, localTLS} {
+		if listener, err := serviceListener(other, cfg); !errors.Is(err, ErrPermission) || listener != nil {
+			t.Fatalf("非 TCP 监听应拒绝：%v", err)
+		}
+	}
 }
 
 func TestEngineHTTPPostgres(t *testing.T) {
-	dsn := os.Getenv("KAIWU_WORKFLOW_TEST_DSN")
+	dsn := os.Getenv("DASHU_WORKFLOW_TEST_DSN")
 	if dsn == "" {
 		t.Skip("仅在已迁移的临时 PostgreSQL 库测试")
 	}
@@ -313,6 +398,7 @@ func TestEngineHTTPPostgres(t *testing.T) {
 	}{
 		{"真实监听、派发、后台执行、读取和退出", testHTTPServiceLifecycle},
 		{"认证、作用域、严格正文与能力页", testHTTPValidation},
+		{"异步失败在运行和终态事件中同码", testHTTPRunFailure},
 		{"取消和检查点恢复原回执", testHTTPRecoveryCommands},
 		{"在线节点证明仅认可当前阶段和受信工作负载", testHTTPProof},
 	} {
@@ -451,6 +537,13 @@ func checkHTTPPages(t *testing.T, call engineHTTPCall, path, finalCursor string)
 	if v := httpData[runView](t, call("GET", path, "redacted", "", nil)); v.ResultRef != nil {
 		t.Fatal("状态读取权限不能暴露成果引用")
 	}
+	detail := call("GET", path, "detail-only", "", nil)
+	requireHTTP(t, detail, 200, 0)
+	deniedCursor := httpData[runView](t, detail).Cursor
+	if deniedCursor == "" || strings.HasPrefix(deniedCursor, strings.Split(finalCursor, ".")[0]+".") {
+		t.Fatal("无事件权限的游标不应携带原事件位置")
+	}
+	requireHTTP(t, call("GET", events+url.QueryEscape(deniedCursor), "detail-only", "", nil), 403, 403001)
 	t.Run("隐藏成果仍推进水位", func(t *testing.T) { checkHiddenEventWindow(t, call, path) })
 }
 
@@ -504,7 +597,9 @@ func testHTTPValidation(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		{"拒绝重复和大小写折叠", "governance", "good", `{"task_id":"a","TASK_ID":"b"}`, 400, 400001},
 		{"拒绝单个非契约大小写", "governance", "good", `{"TASK_ID":"b"}`, 400, 400001},
 		{"拒绝显式空值", "governance", "good", `{"budget_ref":null}`, 400, 400001},
-		{"缺原请求键", "governance", "", `{}`, 400, 400003},
+		{"缺原请求键", "governance", "", `{}`, 400, 400002},
+		{"缺必填字段", "governance", "good", `{}`, 400, 400002},
+		{"凭据确认过期", "expired-workload", "good", `{}`, 401, 401002},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := call("POST", runPath, tc.token, tc.key, json.RawMessage(tc.body))
@@ -523,6 +618,52 @@ func testHTTPValidation(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	}
 	requireHTTP(t, call("GET", caps+"?limit=101", "definition", "", nil), 400, 400002)
 	requireHTTP(t, call("GET", caps+"?type=start&type=end", "definition", "", nil), 400, 400002)
+}
+
+type rejectedInputSource struct{ fixture }
+
+func (rejectedInputSource) LoadInput(context.Context, Dispatch) (json.RawMessage, error) {
+	return nil, ErrPermission
+}
+
+func testHTTPRunFailure(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	d, f := serviceDispatch(t)
+	p := WorkloadPrincipal{CallerRef: "governance", TenantID: d.TenantID, EnvironmentRef: d.EnvironmentRef}
+	s := testHTTPService(t, pool, p, rejectedInputSource{f}, &memoryCheckpointObjects{}, nil)
+	call := handlerCaller(t, ctx, s)
+	accepted := call("POST", runPath, "governance", "failure", bodyFromDispatch(d))
+	requireHTTP(t, accepted, 202, 0)
+	receipt := httpData[CommandReceipt](t, accepted)
+	coordinate := RunCoordinate{
+		TenantID: d.TenantID, EnvironmentRef: d.EnvironmentRef, RunID: receipt.RunID, Epoch: 1,
+	}
+	if _, err := s.queue.scheduler.Execute(ctx, coordinate, "failure-worker"); !errors.Is(err, ErrPermission) {
+		t.Fatalf("执行结果 = %v，期望权限拒绝", err)
+	}
+	path := runPath + "/" + receipt.RunID
+	view := call("GET", path, "governance", "", nil)
+	requireHTTP(t, view, 200, 0)
+	state := httpData[struct {
+		State       State `json:"state"`
+		FailureCode int   `json:"failure_code"`
+	}](t, view)
+	events := call("GET", path+"/events", "governance", "", nil)
+	requireHTTP(t, events, 200, 0)
+	page := httpData[struct {
+		Items []struct {
+			Kind        string `json:"kind"`
+			State       State  `json:"state"`
+			FailureCode int    `json:"failure_code"`
+		} `json:"items"`
+	}](t, events)
+	if state.State != Failed || state.FailureCode != 403001 || len(page.Items) != 3 {
+		t.Fatalf("异步运行失败事实不完整：%+v，%+v", state, page.Items)
+	}
+	terminal := page.Items[len(page.Items)-1]
+	if terminal.Kind != "RUN_STATE" || terminal.State != state.State || terminal.FailureCode != state.FailureCode {
+		t.Fatalf("终态事件和运行快照不一致：%+v，%+v", terminal, state)
+	}
 }
 
 // 使用完整派发正文区分省略可选字段和显式空值，避免因必填字段缺失而误判测试通过。

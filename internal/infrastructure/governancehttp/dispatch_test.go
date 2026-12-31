@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/application"
 )
 
 func sampleDispatch(now time.Time) application.Dispatch {

@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 const (

@@ -3,7 +3,7 @@ package application
 import (
 	"encoding/json"
 
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 // LocalCheckpointSchema 标识本地根图续跑格式。版本改变时需为已存对象提供兼容读路径。

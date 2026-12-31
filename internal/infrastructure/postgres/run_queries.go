@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"kaiwu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/application"
 )
 
 // QueryDatabase 是运行主库的只读投影入口；事件回放需要同事务的边界和分页结果。

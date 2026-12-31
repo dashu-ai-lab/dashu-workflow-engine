@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 var (
@@ -21,12 +21,17 @@ var (
 	ErrQuery = errors.New("查询参数无效")
 	// ErrContent 表示写入正文不符合媒体类型、大小或字段约束。
 	ErrContent = errors.New("请求正文无效")
+	// ErrRequired 表示契约要求的字段或请求头缺失，而非其值不合法。
+	ErrRequired = errors.New("缺少必填字段或请求头")
 )
 
 // BodyJSON 只接受一个 application/json 正文；先限长和验证字段，再解码到传输 DTO。
 // 在调用业务授权或落库前拒绝重复键、显式 null、额外 JSON 值和未知字段。
 func BodyJSON(w http.ResponseWriter, r *http.Request, out any) error {
 	h := r.Header.Values("Content-Type")
+	if len(h) == 0 {
+		return ErrRequired
+	}
 	if len(h) != 1 {
 		return ErrContent
 	}
@@ -36,7 +41,10 @@ func BodyJSON(w http.ResponseWriter, r *http.Request, out any) error {
 	}
 	defer r.Body.Close()
 	raw, err := readBody(w, r, out)
-	if err != nil || domain.DecodeJSON(raw, out) != nil {
+	if err != nil {
+		return err
+	}
+	if domain.DecodeJSON(raw, out) != nil {
 		return ErrContent
 	}
 	return nil
@@ -74,6 +82,12 @@ func readBody(w http.ResponseWriter, r *http.Request, dest any) (json.RawMessage
 		trimmed := bytes.TrimSpace(v)
 		if !ok || bytes.Equal(trimmed, []byte("null")) || optional && bytes.Equal(trimmed, []byte(`""`)) {
 			return nil, ErrContent
+		}
+	}
+	// 缺字段和值无效属于不同错误；保留未知字段和显式 null 的格式错误优先级。
+	for name, optional := range known {
+		if _, present := fields[name]; !optional && !present {
+			return nil, ErrRequired
 		}
 	}
 	return raw, nil

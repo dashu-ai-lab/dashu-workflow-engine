@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"kaiwu-ai/workflow-engine/internal/adapter/httpapi"
+	"dashu-ai/workflow-engine/internal/adapter/httpapi"
 )
 
 // ServiceDatabase 必须连接引擎主库。调用方负责最小权限连接池和迁移，不由 HTTP 服务自动建表。
@@ -88,7 +88,7 @@ func NewService(opt ServiceOptions, d ServiceDependencies) (*Service, error) {
 func (s *Service) Handler() http.Handler { return s.http.handler }
 
 // Serve 在确认已迁移的主库后启动 HTTP 和后台队列，共享退出生命周期。
-// 非回环 TCP 必须配置 TLS；真实工作负载认证仍由 HTTPAuthority 执行，传输不能替代对象授权。
+// 非回环 TCP 必须配置 TLS 1.3 双向认证；传输验证不能替代 HTTPAuthority 的工作负载和对象验权。
 func (s *Service) Serve(ctx context.Context, listener net.Listener, security *tls.Config) error {
 	if listener == nil || !s.serving.CompareAndSwap(false, true) {
 		return ErrInput
@@ -119,24 +119,36 @@ func (s *Service) CheckReady(ctx context.Context) error {
 	return nil
 }
 
-// serviceListener 保证非回环监听必须带 TLS 证书；无安全配置时只接受回环地址。
-// 这样默认启动不会意外把明文服务暴露到网络。
+// serviceListener 只接受 TCP；仅在回环保留明文和单向 TLS 兼容。
 func serviceListener(listener net.Listener, security *tls.Config) (net.Listener, error) {
-	if security != nil {
-		cfg := security.Clone()
-		if cfg.MinVersion < tls.VersionTLS12 {
-			cfg.MinVersion = tls.VersionTLS12
-		}
-		if len(cfg.Certificates) == 0 && cfg.GetCertificate == nil && cfg.GetConfigForClient == nil {
-			return nil, ErrInput
-		}
-		return tls.NewListener(listener, cfg), nil
-	}
 	addr, ok := listener.Addr().(*net.TCPAddr)
-	if !ok || !addr.IP.IsLoopback() {
+	if !ok || addr == nil {
 		return nil, ErrPermission
 	}
-	return listener, nil
+	loopback := addr.IP.IsLoopback()
+	if security == nil {
+		if !loopback {
+			return nil, ErrPermission
+		}
+		return listener, nil
+	}
+	cfg := security.Clone()
+	if !loopback {
+		// 禁止在握手时替换已校验配置；客户端信任池必须显式装有证书。
+		if cfg.GetConfigForClient != nil || cfg.MinVersion < tls.VersionTLS13 ||
+			(cfg.MaxVersion != 0 && cfg.MaxVersion < cfg.MinVersion) ||
+			cfg.ClientAuth != tls.RequireAndVerifyClientCert || cfg.ClientCAs == nil ||
+			len(cfg.ClientCAs.Subjects()) == 0 {
+			return nil, ErrPermission
+		}
+		cfg.ClientCAs = cfg.ClientCAs.Clone()
+	} else if cfg.MinVersion < tls.VersionTLS12 {
+		cfg.MinVersion = tls.VersionTLS12
+	}
+	if len(cfg.Certificates) == 0 && cfg.GetCertificate == nil && cfg.GetConfigForClient == nil {
+		return nil, ErrInput
+	}
+	return tls.NewListener(listener, cfg), nil
 }
 
 // serveReady 让 HTTP 与后台队列共享退出生命周期：任一路径先结束都取消另一路，

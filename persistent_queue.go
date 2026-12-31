@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/infrastructure/postgres"
+	"dashu-ai/workflow-engine/internal/infrastructure/postgres"
 )
 
 // QueueScope 由服务端注入已分配的租户及环境。调度器不枚举跨租户运行。

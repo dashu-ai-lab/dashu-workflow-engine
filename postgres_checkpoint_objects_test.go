@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"kaiwu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/application"
 )
 
 // 测试密钥只用于隔离库；实际部署不得将密钥存入源码或环境日志。
@@ -34,8 +34,8 @@ func testObjectStore(t *testing.T, pool *pgxpool.Pool, run RunCoordinate, active
 }
 
 func TestPostgresCheckpointObjects(t *testing.T) {
-	dsn, objectDSN := os.Getenv("KAIWU_WORKFLOW_TEST_DSN"), os.Getenv("KAIWU_CHECKPOINT_OBJECT_TEST_DSN")
-	runtimeDSN := os.Getenv("KAIWU_WORKFLOW_RUNTIME_TEST_DSN")
+	dsn, objectDSN := os.Getenv("DASHU_WORKFLOW_TEST_DSN"), os.Getenv("DASHU_CHECKPOINT_OBJECT_TEST_DSN")
+	runtimeDSN := os.Getenv("DASHU_WORKFLOW_RUNTIME_TEST_DSN")
 	if dsn == "" || objectDSN == "" || runtimeDSN == "" {
 		t.Skip("需要已迁移的隔离库、运行角色和独立对象角色")
 	}
@@ -253,14 +253,14 @@ func runCheckpointChild(t *testing.T, ctx context.Context, req ResumeRequest) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, binary, "-test.run=^TestCheckpointRestartChild$", "-test.v")
-	cmd.Env = append(os.Environ(), "KAIWU_CHECKPOINT_CHILD_REQUEST="+string(raw))
+	cmd.Env = append(os.Environ(), "DASHU_CHECKPOINT_CHILD_REQUEST="+string(raw))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("子进程操作失败：%v %s", err, output)
 	}
 }
 
 func TestCheckpointRestartChild(t *testing.T) {
-	raw := os.Getenv("KAIWU_CHECKPOINT_CHILD_REQUEST")
+	raw := os.Getenv("DASHU_CHECKPOINT_CHILD_REQUEST")
 	if raw == "" {
 		t.Skip("仅由跨进程测试启动")
 	}
@@ -270,9 +270,9 @@ func TestCheckpointRestartChild(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &req); err != nil {
 		t.Fatal(err)
 	}
-	admin := openTestPool(t, ctx, os.Getenv("KAIWU_WORKFLOW_RUNTIME_TEST_DSN"))
+	admin := openTestPool(t, ctx, os.Getenv("DASHU_WORKFLOW_RUNTIME_TEST_DSN"))
 	defer admin.Close()
-	objectDB := openTestPool(t, ctx, os.Getenv("KAIWU_CHECKPOINT_OBJECT_TEST_DSN"))
+	objectDB := openTestPool(t, ctx, os.Getenv("DASHU_CHECKPOINT_OBJECT_TEST_DSN"))
 	defer objectDB.Close()
 	const query = `SELECT workflow_id::text,version_id::text FROM workflow_execution.workflow_run
 WHERE tenant_id=$1 AND environment_ref=$2 AND run_id=$3 AND execution_epoch=$4`

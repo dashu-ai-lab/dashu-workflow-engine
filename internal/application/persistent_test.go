@@ -8,18 +8,21 @@ import (
 	"testing"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 // runnerPorts 只记录应用所见的时序；锁和提交语义由根包实库用例另行验证。
 type runnerPorts struct {
-	calls     []string
-	dispatch  Dispatch
-	version   Version
-	progress  LocalProgress
-	intentErr error
-	resultErr error
-	finishErr error
+	calls       []string
+	dispatch    Dispatch
+	version     Version
+	progress    LocalProgress
+	intentErr   error
+	resultErr   error
+	finishErr   error
+	versionErr  error
+	inputErr    error
+	failureCode RunFailureCode
 }
 
 func (p *runnerPorts) note(call string) { p.calls = append(p.calls, call) }
@@ -29,10 +32,12 @@ func (p *runnerPorts) LoadDispatch(context.Context, ExecutionOwner) (Dispatch, e
 	return p.dispatch, nil
 }
 
-func (p *runnerPorts) LoadVersion(context.Context, Dispatch) (Version, error) { return p.version, nil }
+func (p *runnerPorts) LoadVersion(context.Context, Dispatch) (Version, error) {
+	return p.version, p.versionErr
+}
 
 func (p *runnerPorts) LoadInput(context.Context, Dispatch) (json.RawMessage, error) {
-	return json.RawMessage(`{}`), nil
+	return json.RawMessage(`{}`), p.inputErr
 }
 
 func (p *runnerPorts) LoadProgress(context.Context, ExecutionOwner) (LocalProgress, error) {
@@ -75,6 +80,12 @@ func (p *runnerPorts) FinishRun(_ context.Context, _ ExecutionOwner, state State
 	return p.finishErr
 }
 
+func (p *runnerPorts) FailRun(_ context.Context, _ ExecutionOwner, code RunFailureCode) error {
+	p.note("terminal:FAILED:")
+	p.failureCode = code
+	return p.finishErr
+}
+
 func (p *runnerPorts) StoreResult(_ context.Context, _ RunCoordinate, raw json.RawMessage) (string, error) {
 	p.note("result:" + string(raw))
 	return "ref", p.resultErr
@@ -101,6 +112,32 @@ func verifiedPorts(t *testing.T) *runnerPorts {
 		dispatch: Dispatch{Purpose: "DEBUG", Binding: binding, Deadline: time.Now().Add(time.Minute)},
 		progress: LocalProgress{Next: 1, Pool: map[string]map[string]any{"start": {}},
 			Reached: map[string]string{"start": ""}}}
+}
+
+func TestPersistentRunnerRecordsKnownFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		version, input, want error
+		code                 RunFailureCode
+	}{
+		{"版本错配", ErrSnapshot, nil, ErrSnapshot, 409001},
+		{"输入被撤权", nil, ErrPermission, ErrPermission, 403001},
+		{"入参不合法", nil, ErrInput, ErrInput, 400003},
+		{"身份权威不可用", ErrAuthorityUnavailable, nil, ErrAuthorityUnavailable, 503002},
+		{"其他依赖异常", nil, errors.New("仅测试诊断"), ErrDependencyUnavailable, 503003},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := verifiedPorts(t)
+			p.versionErr, p.inputErr = tc.version, tc.input
+			runner := NewPersistentRunner(p, p, p, p)
+			owner := ExecutionOwner{RunCoordinate: RunCoordinate{Epoch: 1}}
+			ref, err := runner.ExecuteClaimed(context.Background(), owner)
+			if err != tc.want || ref != "" || p.failureCode != tc.code ||
+				!slices.Equal(p.calls, []string{"read", "terminal:FAILED:"}) {
+				t.Fatalf("失败事实 = (%v, %q, %d)，操作 = %v", err, ref, p.failureCode, p.calls)
+			}
+		})
+	}
 }
 
 func TestPersistentRunnerDoesNotRepeatSideEffects(t *testing.T) {

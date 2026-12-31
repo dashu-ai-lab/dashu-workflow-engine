@@ -3,7 +3,7 @@ package workflowengine
 import (
 	"encoding/json"
 
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 const maxJSON = domain.MaxJSON

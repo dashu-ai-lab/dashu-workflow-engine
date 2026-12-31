@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 const (
@@ -81,7 +81,11 @@ func (c *Client) LoadVersion(ctx context.Context, d application.Dispatch) (appli
 		return application.Version{}, unavailable(ctx)
 	}
 	defer res.Body.Close()
-	if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusNotFound {
+	// 显式拒绝与不披露版本不混用；后者不推断确切版本是否存在。
+	if res.StatusCode == http.StatusForbidden {
+		return application.Version{}, application.ErrPermission
+	}
+	if res.StatusCode == http.StatusNotFound {
 		return application.Version{}, application.ErrSnapshot
 	}
 	kind, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))

@@ -3,7 +3,7 @@ package workflowengine
 import (
 	"context"
 
-	"kaiwu-ai/workflow-engine/internal/infrastructure/postgres"
+	"dashu-ai/workflow-engine/internal/infrastructure/postgres"
 )
 
 // LoadProgress 只从当前租约已绑定的检查点读回对象。领域前缀检查由应用用例执行。

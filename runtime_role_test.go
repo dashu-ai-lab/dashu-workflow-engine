@@ -12,7 +12,7 @@ import (
 
 // 与管理员测试连接分开，真实使用无所有权的运行角色完成状态推进和回执读取。
 func TestRuntimeRolePostgres(t *testing.T) {
-	dsn := os.Getenv("KAIWU_WORKFLOW_RUNTIME_TEST_DSN")
+	dsn := os.Getenv("DASHU_WORKFLOW_RUNTIME_TEST_DSN")
 	if dsn == "" {
 		t.Skip("需要隔离库专用运行角色连接")
 	}

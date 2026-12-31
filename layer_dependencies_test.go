@@ -11,7 +11,7 @@ import (
 )
 
 func TestLayerDependencies(t *testing.T) {
-	const module = "kaiwu-ai/workflow-engine"
+	const module = "dashu-ai/workflow-engine"
 	const domain = module + "/internal/domain"
 	const app = module + "/internal/application"
 	const wire = module + "/internal/adapter/httpwire"

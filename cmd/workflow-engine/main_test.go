@@ -3,20 +3,27 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	engine "kaiwu-ai/workflow-engine"
+	engine "dashu-ai/workflow-engine"
 )
 
 func configEnv() map[string]string {
@@ -119,10 +126,201 @@ func TestConfigRejectsUnsafeValues(t *testing.T) {
 	}
 }
 
+func TestListenTLSConfig(t *testing.T) {
+	root := makeListenCert(t, "测试客户端 CA", 1, tls.Certificate{}, 0)
+	server := makeListenCert(t, "测试服务端", 2, root, x509.ExtKeyUsageServerAuth)
+	cert, key := writeListenPair(t, server)
+	ca := writeListenFile(t, "CERTIFICATE", root.Certificate[0])
+	leaf := writeListenFile(t, "CERTIFICATE", server.Certificate[0])
+	malformed := writeListenFile(t, "CERTIFICATE", []byte("无效证书"))
+	const external, local = "0.0.0.0:18443", "127.0.0.1:18443"
+	for _, tc := range []struct{ name, addr, cert, key, ca, field string }{
+		{"客户端 CA 文件不存在", external, cert, key, filepath.Join(ca, "secret"), "TLS_CLIENT_CA"},
+		{"客户端 CA 格式不合法", external, cert, key, malformed, "TLS_CLIENT_CA"},
+		{"回环 CA 格式不合法也不能降级", local, cert, key, malformed, "TLS_CLIENT_CA"},
+		{"叶证书不能作为 CA", external, cert, key, leaf, "TLS_CLIENT_CA"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := configEnv()
+			v["LISTEN"], v["TLS_CERT"], v["TLS_KEY"], v["TLS_CLIENT_CA"] = tc.addr, tc.cert, tc.key, tc.ca
+			if _, err := readConfig(getter(v)); err == nil || err.Error() != invalid(tc.field).Error() {
+				t.Fatalf("应只报告配置字段 %s：%v", tc.field, err)
+			}
+		})
+	}
+	for _, addr := range []string{external, local} {
+		cfg, err := listenSecurity(addr, cert, key, ca)
+		if err != nil || cfg == nil || cfg.MinVersion != tls.VersionTLS13 ||
+			cfg.ClientAuth != tls.RequireAndVerifyClientCert {
+			t.Fatalf("显式 CA 应启用双向 TLS：%s，%v", addr, err)
+		}
+	}
+	cfg, err := listenSecurity(local, cert, key, "")
+	if err != nil || cfg == nil || cfg.MinVersion != tls.VersionTLS12 || cfg.ClientAuth != tls.NoClientCert {
+		t.Fatalf("应保留回环单向 TLS：%v", err)
+	}
+}
+
+func TestListenSecurityWithoutFiles(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:18443", "[::1]:18443", "[::ffff:127.0.0.1]:18443"} {
+		if cfg, err := listenSecurity(addr, "", "", ""); cfg != nil || err != nil {
+			t.Fatalf("应保留回环明文：%s，%v", addr, err)
+		}
+	}
+	for _, addr := range []string{"0.0.0.0:18443", "[::]:18443"} {
+		_, err := listenSecurity(addr, "不得读取", "不得读取", "")
+		if err == nil || err.Error() != invalid("TLS_CLIENT_CA").Error() {
+			t.Fatalf("非回环缺 CA 应在读取证书前拒绝：%s，%v", addr, err)
+		}
+	}
+	_, err := listenSecurity("127.0.0.1:18443", "", "", "不得读取")
+	if err == nil || err.Error() != invalid("TLS_CERT / TLS_KEY").Error() {
+		t.Fatalf("仅配置 CA 时回环不得降级为明文：%v", err)
+	}
+}
+
+func TestParseClientCARejectsInvalid(t *testing.T) {
+	root := makeListenCert(t, "测试 CA", 1, tls.Certificate{}, 0)
+	leaf := makeListenCert(t, "测试客户端", 2, root, x509.ExtKeyUsageClientAuth)
+	malformed := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("无效证书")})
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Certificate[0]})
+	for _, data := range [][]byte{nil, malformed, leafPEM} {
+		if pool, err := parseClientCAs(data); pool != nil || err == nil {
+			t.Fatal("空文件、无效证书或叶证书不能配置为客户端 CA")
+		}
+	}
+}
+
+// 使用临时测试证书验证实际握手，而不是仅核对配置字段。
+func TestListenMutualTLS(t *testing.T) {
+	serverCA := makeListenCert(t, "测试服务端 CA", 1, tls.Certificate{}, 0)
+	clientCA := makeListenCert(t, "测试客户端 CA", 2, tls.Certificate{}, 0)
+	server := makeListenCert(t, "测试服务端", 3, serverCA, x509.ExtKeyUsageServerAuth)
+	trusted := makeListenCert(t, "受信客户端", 4, clientCA, x509.ExtKeyUsageClientAuth)
+	foreign := makeListenCert(t, "不受信客户端", 5, serverCA, x509.ExtKeyUsageClientAuth)
+	wrongUse := makeListenCert(t, "客户端 CA 签发的服务端证书", 6, clientCA, x509.ExtKeyUsageServerAuth)
+	clientRoots, err := parseClientCAs(pem.EncodeToMemory(&pem.Block{
+		Type: "CERTIFICATE", Bytes: clientCA.Certificate[0],
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	security := listenTLS(server, clientRoots)
+	serverRoots := x509.NewCertPool()
+	serverRoots.AddCert(serverCA.Leaf)
+	for _, tc := range []struct {
+		name    string
+		peer    tls.Certificate
+		version uint16
+		ok      bool
+	}{
+		{"合法客户端", trusted, tls.VersionTLS13, true},
+		{"缺少客户端证书", tls.Certificate{}, tls.VersionTLS13, false},
+		{"不受信客户端", foreign, tls.VersionTLS13, false},
+		{"证书用途错误", wrongUse, tls.VersionTLS13, false},
+		{"旧 TLS 不能降级", trusted, tls.VersionTLS12, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := &tls.Config{
+				ServerName: "localhost", RootCAs: serverRoots, MaxVersion: tc.version,
+				// 让服务端根据证书颁发者和用途决定是否拒绝，而不是由客户端过滤候选证书。
+				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					return &tc.peer, nil
+				},
+			}
+			verifyListenHandshake(t, security, peer, tc.ok)
+		})
+	}
+}
+
+func verifyListenHandshake(t *testing.T, security, peer *tls.Config, ok bool) {
+	t.Helper()
+	listener, err := tls.Listen("tcp4", "127.0.0.1:0", security)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	peerConn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peerConn.Close()
+	serverConn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverConn.Close()
+	server := serverConn.(*tls.Conn)
+	client := tls.Client(peerConn, peer)
+	done := make(chan error, 1)
+	go func() { done <- server.HandshakeContext(ctx) }()
+	clientErr := client.HandshakeContext(ctx)
+	serverErr := <-done
+	if ctx.Err() != nil || (serverErr == nil) != ok || (ok && clientErr != nil) {
+		t.Fatalf("握手结果不符：服务端 %v，客户端 %v，上下文 %v", serverErr, clientErr, ctx.Err())
+	}
+	if ok && len(server.ConnectionState().VerifiedChains) == 0 {
+		t.Fatal("握手未验证客户端证书链")
+	}
+}
+
+// 测试材料只在内存生成；静态配置从专用临时目录装入。
+func makeListenCert(t *testing.T, name string, serial int64, issuer tls.Certificate,
+	usage x509.ExtKeyUsage,
+) tls.Certificate {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	leaf := &x509.Certificate{
+		SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: name},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+		BasicConstraintsValid: true, IsCA: issuer.Leaf == nil, KeyUsage: x509.KeyUsageDigitalSignature,
+	}
+	if leaf.IsCA {
+		leaf.KeyUsage |= x509.KeyUsageCertSign
+		issuer = tls.Certificate{PrivateKey: key, Leaf: leaf}
+	} else {
+		leaf.ExtKeyUsage = []x509.ExtKeyUsage{usage}
+		leaf.DNSNames = []string{"localhost"}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, issuer.Leaf, pub, issuer.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: parsed}
+}
+
+func writeListenPair(t *testing.T, pair tls.Certificate) (string, string) {
+	t.Helper()
+	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writeListenFile(t, "CERTIFICATE", pair.Certificate[0]), writeListenFile(t, "PRIVATE KEY", key)
+}
+
+func writeListenFile(t *testing.T, kind string, der []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "fixture.pem")
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // 集成测试使用唯一隔离库和分别授权的角色；拒绝式替身不会创建运行或访问任何真实资源。
 func TestProcessPostgres(t *testing.T) {
-	runtimeDSN := os.Getenv("KAIWU_WORKFLOW_PROCESS_RUNTIME_DSN")
-	objectDSN := os.Getenv("KAIWU_WORKFLOW_PROCESS_CHECKPOINT_DSN")
+	runtimeDSN := os.Getenv("DASHU_WORKFLOW_PROCESS_RUNTIME_DSN")
+	objectDSN := os.Getenv("DASHU_WORKFLOW_PROCESS_CHECKPOINT_DSN")
 	if runtimeDSN == "" || objectDSN == "" {
 		t.Skip("仅在隔离实库用专用账号验证进程")
 	}
@@ -165,8 +363,8 @@ func TestProcessPostgres(t *testing.T) {
 
 // 使用占用的监听端口证明装配预检只检查真实存储和注入的权威，不对外监听。
 func TestAssemblyPostgres(t *testing.T) {
-	runtimeDSN := os.Getenv("KAIWU_WORKFLOW_PROCESS_RUNTIME_DSN")
-	objectDSN := os.Getenv("KAIWU_WORKFLOW_PROCESS_CHECKPOINT_DSN")
+	runtimeDSN := os.Getenv("DASHU_WORKFLOW_PROCESS_RUNTIME_DSN")
+	objectDSN := os.Getenv("DASHU_WORKFLOW_PROCESS_CHECKPOINT_DSN")
 	if runtimeDSN == "" || objectDSN == "" {
 		t.Skip("仅在隔离实库用专用账号验证装配")
 	}

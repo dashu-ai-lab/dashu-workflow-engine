@@ -3,7 +3,7 @@ package postgres
 import (
 	"context"
 
-	"kaiwu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/application"
 )
 
 // BeginResultWrite 将原字节摘要与唯一写入意图同时提交。
@@ -50,9 +50,9 @@ SELECT r.run_id::text FROM run_changed r JOIN written w ON w.run_id=r.run_id AND
 // FinishRun 复核节点和调用的终态，但不判断 DSL 的计划是否完整。
 // 已知成功的成果引用与最终状态同时提交；在途或未对账调用会阻止普通终态生成。
 func (s ExecutionStore) FinishRun(ctx context.Context, owner application.ExecutionOwner,
-	state, resultRef string,
+	state, resultRef string, failureCode *int,
 ) error {
-	_, err := s.write(ctx, owner, finishRunSQL, state, resultRef)
+	_, err := s.write(ctx, owner, finishRunSQL, state, resultRef, failureCode)
 	return err
 }
 
@@ -61,7 +61,8 @@ func (s ExecutionStore) FinishRun(ctx context.Context, owner application.Executi
 const finishRunSQL = activeExecutionSQL + `
 run_changed AS (
     UPDATE workflow_execution.workflow_run r
-    SET state=$6, result_ref=NULLIF($7::text,''), lease_owner_ref=NULL, lease_until=NULL,
+    SET state=$6, result_ref=NULLIF($7::text,''), failure_code=$8::integer,
+        lease_owner_ref=NULL, lease_until=NULL,
         updated_at=greatest(r.updated_at,a.checked_at),
         event_seq=r.event_seq+CASE WHEN $6='SUCCEEDED' THEN 2 ELSE 1 END
     FROM active a
@@ -82,12 +83,14 @@ run_changed AS (
     RETURNING r.*, a.checked_at
 ), written AS (
     INSERT INTO workflow_execution.run_event (
-        tenant_id, environment_ref, run_id, event_seq, execution_epoch, kind, state, evidence_ref, occurred_at
+        tenant_id, environment_ref, run_id, event_seq, execution_epoch, kind, state, evidence_ref, occurred_at,
+        failure_code
     )
-    SELECT tenant_id,environment_ref,run_id,event_seq-1,execution_epoch,'RESULT_AVAILABLE',NULL,result_ref,checked_at
+    SELECT tenant_id,environment_ref,run_id,event_seq-1,execution_epoch,
+           'RESULT_AVAILABLE',NULL,result_ref,checked_at,NULL
     FROM run_changed WHERE state='SUCCEEDED'
     UNION ALL
-    SELECT tenant_id,environment_ref,run_id,event_seq,execution_epoch,'RUN_STATE',state,NULL,checked_at
+    SELECT tenant_id,environment_ref,run_id,event_seq,execution_epoch,'RUN_STATE',state,NULL,checked_at,failure_code
     FROM run_changed
     RETURNING run_id, event_seq
 )

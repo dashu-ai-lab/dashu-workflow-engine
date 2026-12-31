@@ -2,12 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/adapter/httpwire"
-	"kaiwu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/adapter/httpwire"
+	"dashu-ai/workflow-engine/internal/application"
 )
 
 type runView struct {
@@ -61,17 +62,33 @@ func (a *Handler) getRun(w http.ResponseWriter, r *http.Request, p WorkloadPrinc
 		return err
 	}
 	id := a.uuidString(r.PathValue("run_id"))
-	v, access, err := a.authorizeRun(r.Context(), p, "getWorkflowRun", id, "")
+	v, _, err := a.authorizeRun(r.Context(), p, "getWorkflowRun", id, "")
 	if err != nil {
 		return err
 	}
-	domain := pageDomain(p, HTTPVisibility(access), "events", id, "")
-	cursor, err := a.encodeCursor(domain, cursorPosition{Sequence: v.Watermark})
+	cursor, err := a.runEventsCursor(r.Context(), p, v)
 	if err != nil {
 		return err
 	}
 	writeSuccess(w, 200, formatRun(v, cursor))
 	return nil
+}
+
+// runEventsCursor 用同一运行快照的尾水位及事件读视图签发，不能混用运行详情的权限。
+// 已明确无事件权限时仍返回运行详情，但不暴露水位，且该游标永远不能用作读事件的起点。
+func (a *Handler) runEventsCursor(
+	ctx context.Context, p WorkloadPrincipal, v application.RunProjection,
+) (string, error) {
+	x := HTTPAccess{Action: "listWorkflowRunEvents", RunID: v.RunID, TaskID: v.TaskID, AttemptID: v.AttemptID}
+	access, err := a.authorize(ctx, p, x)
+	if errors.Is(err, ErrPermission) || errors.Is(err, ErrNotFound) {
+		domain := pageDomain(p, HTTPVisibility{ViewRef: "unavailable"}, "events-unavailable", v.RunID, "")
+		return a.encodeCursor(domain, cursorPosition{})
+	}
+	if err != nil {
+		return "", err
+	}
+	return a.encodeCursor(pageDomain(p, access, "events", v.RunID, ""), cursorPosition{Sequence: v.Watermark})
 }
 
 func (a *Handler) getOperation(w http.ResponseWriter, r *http.Request, p WorkloadPrincipal) error {

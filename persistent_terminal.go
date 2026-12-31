@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+
+	"dashu-ai/workflow-engine/internal/application"
 )
 
 // resultWriteDigest 对实际发送的字节取摘要，不重新序列化以免改变数字词法或空白。
@@ -37,5 +39,19 @@ func (r *PersistentExecution) FinishRun(
 		state == Succeeded && !isRef(resultRef) || state == Failed && resultRef != "" {
 		return ErrInput
 	}
-	return r.store.FinishRun(ctx, owner, string(state), resultRef)
+	if state == Failed {
+		return r.FailRun(ctx, owner, application.FailureInternal)
+	}
+	return r.store.FinishRun(ctx, owner, string(state), resultRef, nil)
+}
+
+// FailRun 只持久化登记码，不接收诊断正文或成果；锁和在途判断与成功收口共用。
+func (r *PersistentExecution) FailRun(
+	ctx context.Context, owner ExecutionOwner, failure application.RunFailureCode,
+) error {
+	if !validExecutionOwner(owner) || !failure.Valid() {
+		return ErrInput
+	}
+	code := int(failure)
+	return r.store.FinishRun(ctx, owner, string(Failed), "", &code)
 }

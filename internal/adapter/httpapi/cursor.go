@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/domain"
 	"slices"
 	"strings"
 	"time"
@@ -83,7 +83,7 @@ func (a *Handler) decodeCursor(d cursorDomain, token string) (cursorPosition, er
 func (a *Handler) cursorMAC(d cursorDomain, part string) []byte {
 	scope, _ := json.Marshal(d) // 域只含字符串和布尔值，编码无动态类型。
 	m := hmac.New(sha256.New, a.cursorKey)
-	_, _ = m.Write([]byte("kaiwu-workflow-cursor-v1\n"))
+	_, _ = m.Write([]byte("dashu-workflow-cursor-v1\n"))
 	_, _ = m.Write(scope)
 	_, _ = m.Write([]byte("\n" + part))
 	return m.Sum(nil)

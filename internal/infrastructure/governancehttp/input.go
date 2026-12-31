@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 const debugInputPath = "/internal/v1/workflow-debug-inputs/read"

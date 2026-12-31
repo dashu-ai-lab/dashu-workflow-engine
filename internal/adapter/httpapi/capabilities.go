@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"slices"
 
-	"kaiwu-ai/workflow-engine/internal/adapter/httpwire"
+	"dashu-ai/workflow-engine/internal/adapter/httpwire"
 )
 
 // 本地目录只说明可编译与当前可调度的节点，不携带企业市场目录或资源凭据。

@@ -3,8 +3,8 @@ package workflowengine
 import (
 	"context"
 
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/infrastructure/postgres"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/infrastructure/postgres"
 )
 
 // CancelRequest 绑定原运行、期望纪元与治理取消决定，不能修改派发内容。

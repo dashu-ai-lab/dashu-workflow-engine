@@ -3,8 +3,8 @@ package workflowengine
 import (
 	"context"
 
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/infrastructure/postgres"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/infrastructure/postgres"
 )
 
 // ResumeRequest 只允许恢复已记录的检查点，不能换版本、改输入或自选下一节点。

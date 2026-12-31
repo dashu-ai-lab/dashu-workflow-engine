@@ -1,6 +1,6 @@
 package workflowengine
 
-import "kaiwu-ai/workflow-engine/internal/infrastructure/postgres"
+import "dashu-ai/workflow-engine/internal/infrastructure/postgres"
 
 // PostgresCheckpointObjects 保留宿主使用的对象仓名称；实现不依赖 HTTP 或运行事务。
 // 对象连接仍须使用独立追加和读取角色，不应复用运行库的连接配置。

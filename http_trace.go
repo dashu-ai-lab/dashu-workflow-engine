@@ -3,7 +3,7 @@ package workflowengine
 import (
 	"context"
 
-	"kaiwu-ai/workflow-engine/internal/adapter/httpwire"
+	"dashu-ai/workflow-engine/internal/adapter/httpwire"
 )
 
 // RequestMetadata 保留真实权威与对象适配器的公开追踪契约，不提供授权上下文。

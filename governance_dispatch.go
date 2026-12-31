@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/infrastructure/governancehttp"
+	"dashu-ai/workflow-engine/internal/infrastructure/governancehttp"
 )
 
 // NewGovernanceDispatchAuthority 为宿主提供启动授权出站端口。

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 func TestLocalCheckpointFormat(t *testing.T) {

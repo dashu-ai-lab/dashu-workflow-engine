@@ -1,7 +1,7 @@
-// Package workflowengine 装配开悟工作流服务，并兼容现有模块调用入口。
+// Package workflowengine 装配大树工作流服务，并兼容现有模块调用入口。
 package workflowengine
 
-import "kaiwu-ai/workflow-engine/internal/application"
+import "dashu-ai/workflow-engine/internal/application"
 
 // 保留原类型身份和方法集；既有进程入口与适配器不用随内部拆包迁移。
 type (

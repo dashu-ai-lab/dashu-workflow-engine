@@ -12,7 +12,7 @@ import (
 )
 
 func TestPersistentLeasesPostgres(t *testing.T) {
-	dsn := os.Getenv("KAIWU_WORKFLOW_TEST_DSN")
+	dsn := os.Getenv("DASHU_WORKFLOW_TEST_DSN")
 	if dsn == "" {
 		t.Skip("仅在已经迁移的临时 PostgreSQL 库运行")
 	}

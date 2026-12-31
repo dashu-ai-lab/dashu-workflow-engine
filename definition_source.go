@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"kaiwu-ai/workflow-engine/internal/infrastructure/definitionhttp"
+	"dashu-ai/workflow-engine/internal/infrastructure/definitionhttp"
 )
 
 // definitionSource 把定义域快照与输入权威分开装配，不允许 Definition 代签运行输入。

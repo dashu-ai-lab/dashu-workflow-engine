@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/infrastructure/postgres"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/infrastructure/postgres"
 )
 
 // SchedulerDatabase 统一注入同一个运行主库，避免租约写入和调度读回落到不同数据库。
@@ -38,12 +38,13 @@ type schedulerPort struct {
 
 var (
 	_ application.ExecutionJournal   = schedulerPort{}
+	_ application.InvocationJournal  = schedulerPort{}
 	_ application.CheckpointBoundary = schedulerPort{}
 )
 
 // NewPersistentScheduler 依赖权威版本/输入源和受控成果写入端，不提供公开本地路径回退。
 func NewPersistentScheduler(db SchedulerDatabase, source Source, results ResultWriter) (*PersistentScheduler, error) {
-	return newScheduler(db, source, results, nil, nil)
+	return newScheduler(db, source, results, nil, nil, nil)
 }
 
 // NewCheckpointScheduler 使用检查点仓的同一主库；policy 为空时只恢复、不主动暂停。
@@ -53,14 +54,26 @@ func NewCheckpointScheduler(
 	if checkpoints == nil {
 		return nil, ErrPermission
 	}
-	return newScheduler(checkpoints.db, source, results, checkpoints, policy)
+	return newScheduler(checkpoints.db, source, results, checkpoints, policy, nil)
+}
+
+// newManagedScheduler 仅装配首纪元受管候选；正式宿主不会走此入口。
+// 不与本地检查点恢复混用，以免缺少原外部回执时重新领取执行。
+func newManagedScheduler(db SchedulerDatabase, source Source, results ResultWriter,
+	adapter application.ManagedMCP,
+) (*PersistentScheduler, error) {
+	if adapter == nil {
+		return nil, ErrPermission
+	}
+	return newScheduler(db, source, results, nil, nil, adapter)
 }
 
 // newScheduler 关闭装配后再暴露宿主，队列与端口不会读到尚未设置的恢复能力。
 func newScheduler(db SchedulerDatabase, source Source, results ResultWriter,
-	checkpoints *PersistentCheckpoints, policy LocalPausePolicy,
+	checkpoints *PersistentCheckpoints, policy LocalPausePolicy, managed application.ManagedMCP,
 ) (*PersistentScheduler, error) {
-	if db == nil || source == nil || results == nil || policy != nil && checkpoints == nil {
+	if db == nil || source == nil || results == nil || policy != nil && checkpoints == nil ||
+		managed != nil && checkpoints != nil {
 		return nil, ErrPermission
 	}
 	execution, err := NewPersistentExecution(db)
@@ -70,6 +83,12 @@ func newScheduler(db SchedulerDatabase, source Source, results ResultWriter,
 	port := schedulerPort{PersistentExecution: execution,
 		ClaimedRunReader: postgres.ClaimedRunReader{DB: db}, checkpoints: checkpoints, pausePolicy: policy}
 	runner := application.NewPersistentRunner(port, port, source, results)
+	if managed != nil {
+		runner, err = application.NewPersistentManagedRunner(port, port, port, source, results, managed)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &PersistentScheduler{db: db, leases: &PersistentLeases{store: postgres.LeaseStore{DB: db}},
 		canResume: checkpoints != nil, runner: runner}, nil
 }

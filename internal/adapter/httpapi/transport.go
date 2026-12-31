@@ -5,7 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/adapter/httpwire"
+	"dashu-ai/workflow-engine/internal/adapter/httpwire"
+	"dashu-ai/workflow-engine/internal/application"
 )
 
 // commandKey 保留引擎命令的幂等键约束；空或多值不会进入应用层。
@@ -14,6 +15,9 @@ func commandKey(r *http.Request) (string, error) {
 		return "", err
 	}
 	h := r.Header.Values("Idempotency-Key")
+	if len(h) == 0 {
+		return "", httpwire.ErrRequired
+	}
 	if len(h) != 1 || !isRef(h[0]) {
 		return "", ErrInput
 	}
@@ -38,10 +42,14 @@ func publicProblem(err error) problem {
 	switch {
 	case errors.Is(err, httpwire.ErrContent):
 		return problem{400, 400001, httpwire.ErrContent}
+	case errors.Is(err, httpwire.ErrRequired):
+		return problem{400, 400002, httpwire.ErrRequired}
 	case errors.Is(err, httpwire.ErrQuery):
 		return problem{400, 400002, httpwire.ErrQuery}
 	case errors.Is(err, ErrInput), errors.Is(err, ErrDefinition):
 		return problem{400, 400003, ErrInput}
+	case errors.Is(err, ErrAuthenticationExpired):
+		return problem{401, 401002, ErrAuthenticationExpired}
 	case errors.Is(err, ErrAuthentication):
 		return problem{401, 401001, ErrAuthentication}
 	case errors.Is(err, ErrPermission):
@@ -54,6 +62,8 @@ func publicProblem(err error) problem {
 		return problem{409, 409001, ErrConflict}
 	case errors.Is(err, ErrAuthorityUnavailable):
 		return problem{503, 503002, ErrAuthorityUnavailable}
+	case errors.Is(err, application.ErrDependencyUnavailable):
+		return problem{503, 503003, application.ErrDependencyUnavailable}
 	case errors.Is(err, ErrCapacity):
 		return problem{503, 503004, ErrCapacity}
 	default:

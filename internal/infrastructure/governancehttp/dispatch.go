@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 const dispatchPath = "/internal/v1/workflow-runtime-authorizations"

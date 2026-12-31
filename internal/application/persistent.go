@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 // RunCoordinate 绑定租户、环境、运行及执行纪元，单独的运行 ID 不足以定位可写状态。
@@ -39,6 +39,7 @@ type ExecutionJournal interface {
 	BeginResultWrite(context.Context, ExecutionOwner, json.RawMessage) error
 	FreezeUnverifiedRun(context.Context, ExecutionOwner) error
 	FinishRun(context.Context, ExecutionOwner, State, string) error
+	FailRun(context.Context, ExecutionOwner, RunFailureCode) error
 }
 
 // CheckpointBoundary 只读回受信决定绑定的检查点，或在已完成节点边界暂停。
@@ -59,6 +60,7 @@ type PersistentRunner struct {
 	checkpoints CheckpointBoundary
 	source      Source
 	results     ResultWriter
+	managed     *managedMCPPorts
 }
 
 // NewPersistentRunner 的出站协作者由宿主从同一个运行作用域装配。
@@ -76,7 +78,7 @@ func (s *PersistentRunner) ExecuteClaimed(ctx context.Context, owner ExecutionOw
 	}
 	ctx, cancel := context.WithDeadline(ctx, d.Deadline)
 	defer cancel()
-	p, input, err := s.loadLocalPlan(ctx, d)
+	p, input, err := s.loadLocalPlan(ctx, owner, d)
 	if err != nil {
 		if owner.Epoch > 1 {
 			return "", errors.Join(err, s.journal.FreezeUnverifiedRun(ctx, owner))
@@ -133,22 +135,25 @@ func (s *PersistentRunner) publishResult(
 	return ref, nil
 }
 
-// loadLocalPlan 先校验封存版本和双摘要，再读取输入；外部资源不进入本地执行用例。
-func (s *PersistentRunner) loadLocalPlan(ctx context.Context, d Dispatch) (*domain.Plan, map[string]any, error) {
+// loadLocalPlan 先校验封存版本和双摘要，再读取输入；无受管端口或非首纪元时拒绝外部图。
+// 既有本地检查点不具备外部回执证据，不能用于恢复受管调用。
+func (s *PersistentRunner) loadLocalPlan(ctx context.Context, owner ExecutionOwner,
+	d Dispatch,
+) (*domain.Plan, map[string]any, error) {
 	version, err := s.source.LoadVersion(ctx, d)
 	if err != nil {
-		return nil, nil, ErrSnapshot
+		return nil, nil, safeSourceFailure(err)
 	}
 	p, err := domain.Compile(version, d.Binding, d.Purpose)
 	if err != nil {
 		return nil, nil, err
 	}
-	if p.HasExternalDependencies() {
+	if p.HasExternalDependencies() && (s.managed == nil || owner.Epoch != 1) {
 		return nil, nil, ErrDefinition
 	}
 	raw, err := s.source.LoadInput(ctx, d)
 	if err != nil {
-		return nil, nil, ErrSnapshot
+		return nil, nil, safeSourceFailure(err)
 	}
 	input, err := p.CheckInput(raw)
 	return p, input, err
@@ -170,13 +175,16 @@ func (s *PersistentRunner) walkLocal(
 			}
 			continue
 		}
-		values, port, output, err := s.processLocalNode(ctx, owner, p, n, progress.Pool)
+		values, port, output, err := s.processLocalNode(ctx, owner, d, p, n, progress.Pool)
 		if err != nil || output != nil {
 			return output, err
 		}
 		progress.Reached[id], progress.Pool[id], progress.Next = port, values, index+1
-		if err := s.checkpoints.PauseAtBoundary(ctx, owner, d, id, progress); err != nil {
-			return nil, err
+		// 外部图不能借本地检查点恢复已完成调用；整图禁用该暂停路径。
+		if !p.HasExternalDependencies() {
+			if err := s.checkpoints.PauseAtBoundary(ctx, owner, d, id, progress); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return nil, s.fail(ctx, owner, ErrDefinition)
@@ -184,11 +192,20 @@ func (s *PersistentRunner) walkLocal(
 
 // processLocalNode 区分计算失败和持久写失败，只有前者能尝试写运行失败终态。
 func (s *PersistentRunner) processLocalNode(
-	ctx context.Context, owner ExecutionOwner, p *domain.Plan, n domain.Step, pool map[string]map[string]any,
+	ctx context.Context, owner ExecutionOwner, d Dispatch, p *domain.Plan, n domain.Step,
+	pool map[string]map[string]any,
 ) (map[string]any, string, json.RawMessage, error) {
 	id, err := s.journal.OpenNode(ctx, owner, n.ID)
 	if err != nil {
 		return nil, "", nil, err
+	}
+	if n.Type == "mcp_tool" {
+		binding, raw, cause := s.prepareMCP(ctx, owner, d, p, n, id, pool)
+		if cause != nil {
+			return nil, "", nil, s.failNode(ctx, owner, id, cause)
+		}
+		values, err := s.executeMCP(ctx, binding, raw, n.TimeoutMS)
+		return values, "", nil, err
 	}
 	values, port, cause := p.EvaluateLocal(n.ID, pool)
 	var output json.RawMessage
@@ -196,13 +213,18 @@ func (s *PersistentRunner) processLocalNode(
 		output, cause = domain.EncodePayload(values)
 	}
 	if cause != nil {
-		if err := s.journal.FinishNode(ctx, owner, id, Failed, ""); err != nil {
-			return nil, "", nil, errors.Join(cause, err)
-		}
-		return nil, "", nil, s.fail(ctx, owner, cause)
+		return nil, "", nil, s.failNode(ctx, owner, id, cause)
 	}
 	err = s.journal.FinishNode(ctx, owner, id, Succeeded, "")
 	return values, port, output, err
+}
+
+// failNode 只能用于尚无外部意图的计算或解析失败，不能收口已发送未知的节点。
+func (s *PersistentRunner) failNode(ctx context.Context, owner ExecutionOwner, id string, cause error) error {
+	if err := s.journal.FinishNode(ctx, owner, id, Failed, ""); err != nil {
+		return errors.Join(cause, err)
+	}
+	return s.fail(ctx, owner, cause)
 }
 
 // fail 不把上下文结束转成业务失败；状态写仍受适配器的租约护栏约束。
@@ -210,7 +232,7 @@ func (s *PersistentRunner) fail(ctx context.Context, owner ExecutionOwner, cause
 	if ctx.Err() != nil {
 		return errors.Join(cause, ctx.Err())
 	}
-	if err := s.journal.FinishRun(ctx, owner, Failed, ""); err != nil {
+	if err := s.journal.FailRun(ctx, owner, runFailureCode(cause)); err != nil {
 		return errors.Join(cause, err)
 	}
 	return cause

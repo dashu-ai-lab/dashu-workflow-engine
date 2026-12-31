@@ -17,22 +17,24 @@ import (
 	"errors"
 	"time"
 
-	"kaiwu-ai/workflow-engine/internal/domain"
+	"dashu-ai/workflow-engine/internal/domain"
 )
 
 var (
-	ErrDefinition           = domain.ErrDefinition
-	ErrSnapshot             = domain.ErrSnapshot
-	ErrInput                = domain.ErrInput
-	ErrPermission           = errors.New("未获得工作流执行权限")
-	ErrConflict             = errors.New("运行状态或幂等请求冲突")
-	ErrIdempotency          = errors.New("原幂等键已绑定不同请求")
-	ErrNotFound             = errors.New("运行不存在")
-	ErrCapacity             = errors.New("本地运行仓已达上限")
-	ErrNotSent              = errors.New("受管入口已确认请求未发出")
-	ErrUnknown              = errors.New("外部调用结果待核对")
-	ErrPaused               = errors.New("运行已持久暂停")
-	ErrAuthorityUnavailable = errors.New("授权权威不可用")
+	ErrDefinition            = domain.ErrDefinition
+	ErrSnapshot              = domain.ErrSnapshot
+	ErrInput                 = domain.ErrInput
+	ErrPermission            = errors.New("未获得工作流执行权限")
+	ErrConflict              = errors.New("运行状态或幂等请求冲突")
+	ErrIdempotency           = errors.New("原幂等键已绑定不同请求")
+	ErrNotFound              = errors.New("运行不存在")
+	ErrCapacity              = errors.New("本地运行仓已达上限")
+	ErrNotSent               = errors.New("受管入口已确认请求未发出")
+	ErrUnknown               = errors.New("外部调用结果待核对")
+	ErrPaused                = errors.New("运行已持久暂停")
+	ErrAuthorityUnavailable  = errors.New("授权权威不可用")
+	ErrDependencyUnavailable = errors.New("运行依赖不可用")
+	ErrVersionMissing        = errors.New("确切版本不存在")
 	// ErrStoreUnavailable 隐藏驱动细节，供适配器和宿主共享相同错误语义。
 	ErrStoreUnavailable = errors.New("运行存储不可用")
 )

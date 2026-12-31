@@ -13,9 +13,41 @@ type field struct {
 	Nullable bool   `json:"nullable"`
 }
 
+// expression 只接受常量、变量路径或受限类型化运算三者之一；
+// 运算在编译时由静态类型表核对，不在运行时解析任意表达式。
 type expression struct {
 	Var     []string        `json:"var"`
 	Literal json.RawMessage `json:"literal"`
+	Op      string          `json:"op"`
+	Args    []expression    `json:"args"`
+}
+
+// UnmarshalJSON 防止显式空 op/args 被解码成零值而绕过正式能力白名单。
+// 其余字段保留既有严格解码及大小写行为，不重新解释旧变量路径。
+func (e *expression) UnmarshalJSON(raw []byte) error {
+	type wire expression
+	var decoded wire
+	if err := decodeJSON(raw, &decoded); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := decodeJSON(raw, &keys); err != nil {
+		return err
+	}
+	for key := range keys {
+		switch strings.ToLower(key) {
+		case "op":
+			if decoded.Op == "" {
+				return ErrDefinition
+			}
+		case "args":
+			if decoded.Args == nil {
+				return ErrDefinition
+			}
+		}
+	}
+	*e = expression(decoded)
+	return nil
 }
 
 type node struct {
@@ -47,18 +79,25 @@ type definition struct {
 
 // Plan 是从封存快照编译出的执行计划，不向调度器暴露图内部的可变索引。
 type Plan struct {
-	def     definition
-	nodes   map[string]node
-	in      map[string][]edge
-	out     map[string][]edge
-	order   []string
-	deps    map[ResourceRef]Dependency
-	startID string
+	def       definition
+	nodes     map[string]node
+	in        map[string][]edge
+	out       map[string][]edge
+	order     []string
+	deps      map[ResourceRef]Dependency
+	startID   string
+	candidate bool
 }
 
 // Compile 先核对封存用途和两个不可变摘要，再严格解析。派发授权不属于编译职责。
 func Compile(v Version, b Binding, purpose string) (*Plan, error) {
-	if v.WorkflowID != b.WorkflowID || v.VersionID != b.VersionID ||
+	return compile(v, b, purpose, false)
+}
+
+// compile 的候选开关仅供领域包内测试使用，不从快照或宿主配置读取。
+// 未完成注册与封存验收的 W3 语义不能经正式入口进入调度器。
+func compile(v Version, b Binding, purpose string, candidate bool) (*Plan, error) {
+	if (purpose != "DEBUG" && purpose != "RELEASE") || v.WorkflowID != b.WorkflowID || v.VersionID != b.VersionID ||
 		(purpose == "DEBUG" && v.Purpose != "DEBUG") ||
 		(purpose == "RELEASE" && v.Purpose != "RELEASE_CANDIDATE") {
 		return nil, ErrSnapshot
@@ -66,7 +105,7 @@ func Compile(v Version, b Binding, purpose string) (*Plan, error) {
 	if !matches(v.Definition, b.DefinitionDigest) || !matches(v.Manifest, b.ManifestDigest) {
 		return nil, ErrSnapshot
 	}
-	p := &Plan{nodes: map[string]node{}, in: map[string][]edge{}, out: map[string][]edge{}}
+	p := &Plan{nodes: map[string]node{}, in: map[string][]edge{}, out: map[string][]edge{}, candidate: candidate}
 	if decodeJSON(v.Definition, &p.def) != nil || p.def.WorkflowID != b.WorkflowID {
 		return nil, ErrDefinition
 	}
@@ -74,7 +113,7 @@ func Compile(v Version, b Binding, purpose string) (*Plan, error) {
 		!validSchema(p.def.Input) || !validSchema(p.def.Output) {
 		return nil, ErrDefinition
 	}
-	if err := p.indexNodes(); err != nil {
+	if err := p.indexNodes(candidate); err != nil {
 		return nil, err
 	}
 	if err := p.indexEdges(); err != nil {
@@ -96,13 +135,13 @@ func matches(raw json.RawMessage, want string) bool {
 }
 
 // indexNodes 保证只有一个入口和一个出口，拒绝未注册能力与不适用配置。
-func (p *Plan) indexNodes() error {
+func (p *Plan) indexNodes(candidate bool) error {
 	if len(p.def.Nodes) < 2 || len(p.def.Nodes) > maxNodes {
 		return ErrDefinition
 	}
 	endCount := 0
 	for _, n := range p.def.Nodes {
-		if !isRef(n.ID) || p.nodes[n.ID].ID != "" || n.Version != "1" || !validNode(n) {
+		if !isRef(n.ID) || p.nodes[n.ID].ID != "" || n.Version != "1" || !validNode(n, candidate) {
 			return ErrDefinition
 		}
 		p.nodes[n.ID] = n
@@ -123,9 +162,19 @@ func (p *Plan) indexNodes() error {
 }
 
 // validNode 按最小 DSL 能力校验，不把超时、端口或策略静默忽略。
-func validNode(n node) bool {
+func validNode(n node, candidate bool) bool {
 	if n.Type != "mcp_tool" && (n.Resource != nil || n.TimeoutMS != 0) {
 		return false
+	}
+	// 未批准的表达式也属于能力扩展；MCP 参数不借用本地候选开关。
+	if !candidate || n.Type == "mcp_tool" {
+		for _, exprs := range []map[string]expression{n.Inputs, n.Outputs} {
+			for _, e := range exprs {
+				if e.Op != "" || e.Args != nil {
+					return false
+				}
+			}
+		}
 	}
 	switch n.Type {
 	case "start":
@@ -138,6 +187,8 @@ func validNode(n node) bool {
 	case "mcp_tool":
 		return n.Resource != nil && validResource(*n.Resource) && n.TimeoutMS >= 0 &&
 			n.TimeoutMS <= 30000 && len(n.Outputs) == 0
+	case "aggregate", "list_transform", "template":
+		return candidate && validTransform(n)
 	default:
 		return false
 	}

@@ -60,17 +60,30 @@ func acceptValue(shape field, v any) bool {
 }
 
 // checkReferences 只允许来自必经节点的变量；条件汇合不自动猜测哪个输出应当存在。
+// 静态类型表按拓扑序增量构建，保证类型化运算只能引用已编译前驱的声明字段。
 func (p *Plan) checkReferences() error {
 	dominators := map[string]map[string]bool{}
+	vars := map[string]valueType{}
+	for key, shape := range p.def.Input {
+		vars[varKey(p.startID, key)] = valueType(shape.Type)
+	}
 	for _, id := range p.order {
 		ancestors := guaranteed(p.in[id], dominators)
 		n := p.nodes[id]
-		if !p.validExpressions(n.Inputs, ancestors) || !p.validExpressions(n.Outputs, ancestors) {
+		if !p.validExpressions(n.Inputs, ancestors, vars) ||
+			!p.validExpressions(n.Outputs, ancestors, vars) {
 			return ErrDefinition
 		}
-		if n.Type == "end" && !matchesOutput(p.def.Output, n.Outputs) {
+		if n.Type == "end" && !p.validOutputs(p.def.Output, n.Outputs, vars) {
 			return ErrDefinition
 		}
+		if p.candidate && n.Type == "if_else" {
+			t, known := argType(n.Inputs["condition"], 0, vars)
+			if !known || t != typeBoolean {
+				return ErrDefinition
+			}
+		}
+		p.recordTypes(id, n, vars)
 		ancestors[id] = true
 		dominators[id] = ancestors
 	}
@@ -96,15 +109,11 @@ func guaranteed(parents []edge, dom map[string]map[string]bool) map[string]bool 
 	return result
 }
 
-func (p *Plan) validExpressions(exprs map[string]expression, valid map[string]bool) bool {
+func (p *Plan) validExpressions(
+	exprs map[string]expression, valid map[string]bool, vars map[string]valueType,
+) bool {
 	for k, e := range exprs {
-		if !isRef(k) || (len(e.Var) > 0) == (len(e.Literal) > 0) {
-			return false
-		}
-		if len(e.Var) == 0 {
-			continue
-		}
-		if len(e.Var) < 2 || !valid[e.Var[0]] || !p.hasValue(e.Var[0], e.Var[1]) {
+		if !isRef(k) || !p.validExpression(e, valid, vars, 0) {
 			return false
 		}
 	}
@@ -117,7 +126,7 @@ func (p *Plan) hasValue(nodeID, key string) bool {
 	case "start":
 		_, ok := p.def.Input[key]
 		return ok
-	case "assign":
+	case "assign", "aggregate", "list_transform", "template":
 		_, ok := n.Outputs[key]
 		return ok
 	case "mcp_tool":
@@ -141,25 +150,14 @@ func matchesOutput(schema map[string]field, exprs map[string]expression) bool {
 	return true
 }
 
-// resolve 支持常量和对象成员路径，不求值任意表达式或进行隐式类型转换。
+// resolve 支持常量、对象成员路径与已编译的封闭类型化运算，
+// 不求值任意表达式或进行隐式类型转换。
 func resolve(exprs map[string]expression, pool map[string]map[string]any) (map[string]any, error) {
 	values := make(map[string]any, len(exprs))
 	for key, e := range exprs {
-		var v any
-		if len(e.Var) == 0 {
-			if decodeJSON(e.Literal, &v) != nil {
-				return nil, ErrInput
-			}
-		} else {
-			v = pool[e.Var[0]]
-			for _, segment := range e.Var[1:] {
-				obj, object := v.(map[string]any)
-				next, exists := obj[segment]
-				if !object || !exists {
-					return nil, ErrInput
-				}
-				v = next
-			}
+		v, err := evalExpression(e, pool, 0)
+		if err != nil {
+			return nil, err
 		}
 		values[key] = v
 	}

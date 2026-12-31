@@ -11,8 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"kaiwu-ai/workflow-engine/internal/application"
-	"kaiwu-ai/workflow-engine/internal/infrastructure/postgres"
+	"dashu-ai/workflow-engine/internal/application"
+	"dashu-ai/workflow-engine/internal/infrastructure/postgres"
 )
 
 type resultReconciliationGuardFunc func(context.Context, string, ResultReconciliationRequest) error
@@ -32,7 +32,7 @@ func (f resultProofReaderFunc) ReadCommittedResult(
 }
 
 func TestPersistentResultReconciliationPostgres(t *testing.T) {
-	dsn := os.Getenv("KAIWU_WORKFLOW_TEST_DSN")
+	dsn := os.Getenv("DASHU_WORKFLOW_TEST_DSN")
 	if dsn == "" {
 		t.Skip("仅在已迁移的临时 PostgreSQL 库测试")
 	}
@@ -123,7 +123,7 @@ func testResultReconciliationCommit(t *testing.T, ctx context.Context, pool *pgx
 	run := req.Expected.Run
 	verifyLeaseRows(t, ctx, pool, run, RecoveryRequired, 12)
 	executor := pool
-	if dsn := os.Getenv("KAIWU_WORKFLOW_RUNTIME_TEST_DSN"); dsn != "" {
+	if dsn := os.Getenv("DASHU_WORKFLOW_RUNTIME_TEST_DSN"); dsn != "" {
 		executor = openTestPool(t, ctx, dsn)
 		defer executor.Close()
 	}
